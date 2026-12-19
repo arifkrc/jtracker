@@ -485,7 +485,8 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
             if path == "/api/tasks":
                 vault_dir = config_store.get_vault_dir()
                 task = storage.create_local_task(vault_dir, body)
-                self._send_json({"task": task}, HTTPStatus.CREATED)
+                tasks = storage.list_tasks(vault_dir)
+                self._send_json({"task": task, "tasks": tasks}, HTTPStatus.CREATED)
                 return
 
             if path == "/api/tasks/reorder":

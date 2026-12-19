@@ -539,8 +539,6 @@ def create_local_task(vault_dir: Path, payload: Dict[str, Any]) -> Dict[str, Any
         raise FileExistsError(f"'{key}' anahtarlı kart zaten mevcut.")
 
     existing = list_tasks(vault_dir)
-    min_order = min((t.get("order", 0) for t in existing), default=0)
-
     labels = payload.get("labels") or []
     if isinstance(labels, str):
         labels = [x.strip() for x in labels.split(",") if x.strip()]
@@ -562,7 +560,7 @@ def create_local_task(vault_dir: Path, payload: Dict[str, Any]) -> Dict[str, Any
         "source": "local",
         "jira_url": "",
         "is_demo": False,
-        "order": min_order - 1 if existing else 0,
+        "order": len(existing),
         "created_at": now_iso(),
         "updated_at": now_iso(),
         "synced_at": "",
@@ -572,7 +570,25 @@ def create_local_task(vault_dir: Path, payload: Dict[str, Any]) -> Dict[str, Any
         "links": [],
         "images": [],
     }
-    return save_task(vault_dir, task)
+    saved = save_task(vault_dir, task)
+
+    # Place at requested 1-indexed position ("top", "bottom", or integer 1..N)
+    raw_pos = payload.get("position")
+    ordered_keys = [t["key"] for t in existing]
+    if raw_pos is None or str(raw_pos).strip() == "" or str(raw_pos).strip().lower() == "top":
+        insert_idx = 0
+    elif str(raw_pos).strip().lower() == "bottom":
+        insert_idx = len(ordered_keys)
+    else:
+        try:
+            pos_int = int(raw_pos)
+            insert_idx = max(0, min(len(ordered_keys), pos_int - 1))
+        except (TypeError, ValueError):
+            insert_idx = 0
+
+    ordered_keys.insert(insert_idx, saved["key"])
+    reorder_tasks(vault_dir, ordered_keys)
+    return load_task(vault_dir, saved["key"]) or saved
 
 
 def infer_status_category(status: str) -> str:
@@ -623,7 +639,20 @@ def update_task(vault_dir: Path, key: str, patch: Dict[str, Any]) -> Dict[str, A
     if "status" in patch and "status_category" not in patch:
         task["status_category"] = infer_status_category(str(patch["status"]))
 
-    return save_task(vault_dir, task)
+    saved = save_task(vault_dir, task)
+
+    if "position" in patch:
+        try:
+            pos_int = int(patch["position"])
+            all_keys = [t["key"] for t in list_tasks(vault_dir) if t["key"] != saved["key"]]
+            idx = max(0, min(len(all_keys), pos_int - 1))
+            all_keys.insert(idx, saved["key"])
+            reorder_tasks(vault_dir, all_keys)
+            return load_task(vault_dir, saved["key"]) or saved
+        except (TypeError, ValueError):
+            pass
+
+    return saved
 
 
 def delete_task(vault_dir: Path, key: str) -> None:

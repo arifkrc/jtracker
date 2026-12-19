@@ -81,6 +81,7 @@
     descEditing: false,
     descUnfolded: false,
     linksUnfolded: false,
+    notesUnfolded: false,
     expandedPane: null,
     collapsedPanes: {},
     metaDrawerOpen: false,
@@ -567,6 +568,10 @@
       return;
     }
 
+    // Compute global 1-indexed work-queue rank for every card
+    const sortedAll = [...state.tasks].sort((a, b) => (a.order || 0) - (b.order || 0));
+    const rankMap = new Map(sortedAll.map((t, i) => [t.key, i + 1]));
+
     container.innerHTML = "";
     visible.forEach((task) => {
       const card = document.createElement("article");
@@ -583,6 +588,7 @@
         prioDot = `<span class="prio-indicator medium" title="Öncelik: ${escapeHtml(task.priority)}"></span>`;
       }
 
+      const rank = rankMap.get(task.key) || 1;
       const counts = [];
       if ((task.updates || []).length) counts.push(`${task.updates.length} günc.`);
       if ((task.images || []).length) counts.push(`${task.images.length} medya`);
@@ -591,6 +597,8 @@
       card.innerHTML = `
         <div class="card-head">
           <div class="card-key-line">
+            ${canReorder ? '<span class="card-drag-grip" title="Sürükleyerek iş sırasını değiştir">⋮⋮</span>' : ""}
+            <span class="card-rank" title="İş sırası: ${rank}">${rank}</span>
             ${prioDot}
             <span class="card-key">${escapeHtml(task.key)}</span>
           </div>
@@ -698,6 +706,15 @@
 
   function toggleCollapsePane(name) {
     if (state.expandedPane === name) state.expandedPane = null;
+    if (name === "desc") state.descUnfolded = false;
+    if (name === "links") state.linksUnfolded = false;
+    if (name === "notes") state.notesUnfolded = false;
+    if (state.notesUnfolded && (name === "desc" || name === "links")) {
+      state.notesUnfolded = false;
+      state.collapsedPanes[name] = false;
+      applyPaneStates();
+      return;
+    }
     state.collapsedPanes[name] = !state.collapsedPanes[name];
     applyPaneStates();
   }
@@ -709,6 +726,7 @@
     state.descEditing = false;
     state.descUnfolded = false;
     state.linksUnfolded = false;
+    state.notesUnfolded = false;
     state.expandedPane = null;
     state.collapsedPanes = {};
     state.metaDrawerOpen = false;
@@ -849,6 +867,21 @@
     $("metaLabels").value = (task.labels || []).join(", ");
     $("detailMdPath").textContent = task.md_path || "";
 
+    // Populate metadata work-order selector
+    const metaPos = $("metaPosition");
+    if (metaPos) {
+      const sorted = [...state.tasks].sort((a, b) => (a.order || 0) - (b.order || 0));
+      const curRank = Math.max(1, sorted.findIndex((t) => t.key === task.key) + 1);
+      metaPos.innerHTML = "";
+      sorted.forEach((_, i) => {
+        const opt = document.createElement("option");
+        opt.value = String(i + 1);
+        opt.textContent = `${i + 1}. sıra`;
+        metaPos.appendChild(opt);
+      });
+      metaPos.value = String(curRank);
+    }
+
     renderDescriptionSection(task);
     $("linkForm").style.display = state.linkFormOpen ? "grid" : "none";
     renderLinksSection(task);
@@ -872,53 +905,78 @@
   }
 
   function updateFadeMasks() {
-    // 1. Talep içeriği fade mask
+    // 1. Talep: "Devamını gör" INSIDE content, "Daha az göster" IN title bar
     const paneDesc = $("paneDesc");
     const descBody = $("descBody");
     const descMask = $("descFadeMask");
-    const descBtn = $("btnDescReadMore");
-    if (paneDesc && descBody && descMask && descBtn) {
-      const isEditingOrFull = state.descEditing || state.expandedPane === "desc" || state.collapsedPanes.desc;
-      paneDesc.classList.toggle("is-unfolded", Boolean(state.descUnfolded && !isEditingOrFull));
-      if (isEditingOrFull) {
+    const descLess = $("btnDescShowLess");
+    if (paneDesc && descBody && descMask && descLess) {
+      const skip = state.descEditing || state.expandedPane === "desc" || state.collapsedPanes.desc || state.notesUnfolded;
+      paneDesc.classList.toggle("is-unfolded", Boolean(state.descUnfolded && !skip));
+      if (skip) {
         paneDesc.classList.remove("has-fade");
         descMask.style.display = "none";
+        descLess.style.display = "none";
       } else if (state.descUnfolded) {
         paneDesc.classList.remove("has-fade");
-        descMask.className = "text-fade-mask unfolded-bar";
-        descBtn.textContent = "Daha az göster ⌃";
-        descMask.style.display = "flex";
+        descMask.style.display = "none";
+        descLess.style.display = "inline-flex";
       } else {
+        descLess.style.display = "none";
         const overflows = descBody.scrollHeight > descBody.clientHeight + 8;
         paneDesc.classList.toggle("has-fade", overflows);
-        descMask.className = "text-fade-mask";
-        descBtn.textContent = "Devamını gör ⌄";
         descMask.style.display = overflows ? "flex" : "none";
       }
     }
 
-    // 2. Linkler fade mask
+    // 2. Linkler: "Devamını gör" INSIDE content, "Daha az göster" IN title bar
     const paneLinks = $("paneLinks");
     const linksBody = $("linksBody");
     const linksMask = $("linksFadeMask");
-    const linksBtn = $("btnLinksReadMore");
-    if (paneLinks && linksBody && linksMask && linksBtn) {
-      const isFull = state.expandedPane === "links" || state.collapsedPanes.links || state.linkFormOpen;
+    const linksLess = $("btnLinksShowLess");
+    if (paneLinks && linksBody && linksMask && linksLess) {
+      const skip = state.expandedPane === "links" || state.collapsedPanes.links || state.linkFormOpen || state.notesUnfolded;
       paneLinks.classList.toggle("is-unfolded", Boolean((state.linksUnfolded || state.linkFormOpen) && state.expandedPane !== "links"));
-      if (isFull) {
+      if (skip) {
         paneLinks.classList.remove("has-fade");
         linksMask.style.display = "none";
+        linksLess.style.display = "none";
       } else if (state.linksUnfolded) {
         paneLinks.classList.remove("has-fade");
-        linksMask.className = "text-fade-mask text-fade-sm unfolded-bar";
-        linksBtn.textContent = "Daha az göster ⌃";
-        linksMask.style.display = "flex";
+        linksMask.style.display = "none";
+        linksLess.style.display = "inline-flex";
       } else {
+        linksLess.style.display = "none";
         const overflows = linksBody.scrollHeight > linksBody.clientHeight + 6;
         paneLinks.classList.toggle("has-fade", overflows);
-        linksMask.className = "text-fade-mask text-fade-sm";
-        linksBtn.textContent = "Devamını gör ⌄";
         linksMask.style.display = overflows ? "flex" : "none";
+      }
+    }
+
+    // 3. Notlar: "Devamını gör" INSIDE content, "Daha az göster" IN title bar
+    const primaryCol = $("primaryCol");
+    const paneNotes = $("paneNotes");
+    const notesEd = $("taskNotesEditor");
+    const notesMask = $("notesFadeMask");
+    const notesLess = $("btnNotesShowLess");
+    if (primaryCol && paneNotes && notesEd && notesMask && notesLess) {
+      const skip = state.expandedPane === "notes" || state.collapsedPanes.notes || state.taskNoteTab === "media";
+      const unfolded = Boolean(state.notesUnfolded && !skip);
+      primaryCol.classList.toggle("notes-unfolded", unfolded);
+      paneNotes.classList.toggle("is-unfolded", unfolded);
+      if (skip) {
+        paneNotes.classList.remove("has-fade");
+        notesMask.style.display = "none";
+        notesLess.style.display = "none";
+      } else if (unfolded) {
+        paneNotes.classList.remove("has-fade");
+        notesMask.style.display = "none";
+        notesLess.style.display = "inline-flex";
+      } else {
+        notesLess.style.display = "none";
+        const overflows = notesEd.scrollHeight > notesEd.clientHeight + 8;
+        paneNotes.classList.toggle("has-fade", overflows);
+        notesMask.style.display = overflows ? "flex" : "none";
       }
     }
   }
@@ -949,6 +1007,7 @@
     $("btnTabTaskNotes").classList.toggle("active", !isMedia);
     $("btnTabTaskMedia").classList.toggle("active", isMedia);
     if (isMedia && taskRichEditor) taskRichEditor.hideImageBar();
+    requestAnimationFrame(updateFadeMasks);
   }
 
   function detectLinkBadge(url) {
@@ -1740,6 +1799,36 @@
     openModal("modalLightbox");
   }
 
+  function populateNewTaskPositionOptions() {
+    const sel = $("newTaskPosition");
+    if (!sel) return;
+    const total = state.tasks.length;
+    sel.innerHTML = "";
+    const topOpt = document.createElement("option");
+    topOpt.value = "1";
+    topOpt.textContent = "1. sıra (En üst)";
+    sel.appendChild(topOpt);
+    for (let i = 2; i <= total; i++) {
+      const opt = document.createElement("option");
+      opt.value = String(i);
+      opt.textContent = `${i}. sıra`;
+      sel.appendChild(opt);
+    }
+    if (total >= 1) {
+      const botOpt = document.createElement("option");
+      botOpt.value = String(total + 1);
+      botOpt.textContent = `${total + 1}. sıra (En son)`;
+      sel.appendChild(botOpt);
+    }
+    sel.value = "1";
+  }
+
+  function openNewTaskModal() {
+    populateNewTaskPositionOptions();
+    openModal("modalNewTask");
+    setTimeout(() => $("newTaskSummary").focus(), 40);
+  }
+
   // ---------- New Task & Settings ----------
   async function submitNewTask(e) {
     e.preventDefault();
@@ -1748,6 +1837,7 @@
       summary: $("newTaskSummary").value.trim(),
       status: $("newTaskStatus").value,
       priority: $("newTaskPriority").value,
+      position: $("newTaskPosition").value,
       sprint: $("newTaskSprint").value.trim(),
       labels: $("newTaskLabels").value.trim(),
       description: $("newTaskDesc").value.trim(),
@@ -1755,7 +1845,11 @@
     if (!payload.summary) return;
     try {
       const res = await api("/api/tasks", { method: "POST", body: payload });
-      state.tasks.unshift(res.task);
+      if (Array.isArray(res.tasks)) {
+        state.tasks = res.tasks;
+      } else {
+        state.tasks.unshift(res.task);
+      }
       closeModal("modalNewTask");
       $("newTaskForm").reset();
       refreshFilterOptions();
@@ -1965,7 +2059,10 @@
     taskRichEditor = new RichEditor({
       toolbarEl: $("taskNotesToolbar"),
       editorEl: $("taskNotesEditor"),
-      onChange: (html) => queueTaskSave({ notes: html }),
+      onChange: (html) => {
+        queueTaskSave({ notes: html });
+        requestAnimationFrame(updateFadeMasks);
+      },
       onRequestImage: (_, pastedFile) => {
         if (pastedFile) openImageNamingForFile(pastedFile, "task", true);
         else {
@@ -2029,14 +2126,10 @@
       } else if (state.activeView === "whiteboard") {
         $("btnNewBoard").click();
       } else {
-        openModal("modalNewTask");
-        setTimeout(() => $("newTaskSummary").focus(), 40);
+        openNewTaskModal();
       }
     });
-    $("btnEmptyNew").addEventListener("click", () => {
-      openModal("modalNewTask");
-      setTimeout(() => $("newTaskSummary").focus(), 40);
-    });
+    $("btnEmptyNew").addEventListener("click", openNewTaskModal);
     $("btnEmptyJira").addEventListener("click", () => openSettings("tabJira"));
     $("btnSettings").addEventListener("click", () => openSettings("tabJira"));
     $("btnTheme").addEventListener("click", () => {
@@ -2168,6 +2261,21 @@
     $("metaIssueType").addEventListener("change", (e) => queueTaskSave({ issue_type: e.target.value.trim() || "Task" }, true));
     $("metaAssignee").addEventListener("change", (e) => queueTaskSave({ assignee: e.target.value.trim() }, true));
     $("metaSprint").addEventListener("change", (e) => queueTaskSave({ sprint: e.target.value.trim() }, true));
+    $("metaPosition").addEventListener("change", async (e) => {
+      const task = selectedTask();
+      if (!task) return;
+      const targetPos = Number(e.target.value);
+      const ordered = [...state.tasks].sort((a, b) => (a.order || 0) - (b.order || 0)).map((t) => t.key).filter((k) => k !== task.key);
+      ordered.splice(Math.max(0, Math.min(ordered.length, targetPos - 1)), 0, task.key);
+      try {
+        const res = await api("/api/tasks/reorder", { method: "POST", body: { order: ordered } });
+        state.tasks = res.tasks || state.tasks;
+        renderCardList();
+        showToast(`İş sırası ${targetPos}. sıraya taşındı.`);
+      } catch (err) {
+        showToast(err.message, "err");
+      }
+    });
     $("metaLabels").addEventListener("change", (e) => {
       queueTaskSave({ labels: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) }, true);
     });
@@ -2201,13 +2309,19 @@
       renderDescriptionSection(task);
     });
     $("descEditor").addEventListener("input", (e) => queueTaskSave({ description: e.target.value }));
+    // Content-open ("Devamını gör") & Title-close ("Daha az göster") for Talep, Linkler, Notlar
     $("btnDescReadMore").addEventListener("click", (e) => {
       e.stopPropagation();
-      state.descUnfolded = !state.descUnfolded;
+      state.descUnfolded = true;
+      updateFadeMasks();
+    });
+    $("btnDescShowLess").addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.descUnfolded = false;
       updateFadeMasks();
     });
     $("descBody").addEventListener("click", (e) => {
-      if (e.target.closest("a, button, textarea")) return;
+      if (e.target.closest("a, button, textarea, input")) return;
       if ($("paneDesc").classList.contains("has-fade") && !state.descUnfolded) {
         state.descUnfolded = true;
         updateFadeMasks();
@@ -2215,8 +2329,29 @@
     });
     $("btnLinksReadMore").addEventListener("click", (e) => {
       e.stopPropagation();
-      state.linksUnfolded = !state.linksUnfolded;
+      state.linksUnfolded = true;
       updateFadeMasks();
+    });
+    $("btnLinksShowLess").addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.linksUnfolded = false;
+      updateFadeMasks();
+    });
+    $("btnNotesReadMore").addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.notesUnfolded = true;
+      updateFadeMasks();
+    });
+    $("btnNotesShowLess").addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.notesUnfolded = false;
+      updateFadeMasks();
+    });
+    $("taskNotesEditor").addEventListener("focus", () => {
+      if ($("paneNotes").classList.contains("has-fade") && !state.notesUnfolded) {
+        state.notesUnfolded = true;
+        updateFadeMasks();
+      }
     });
     let resizeTimer = null;
     window.addEventListener("resize", () => {

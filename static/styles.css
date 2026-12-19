@@ -671,6 +671,38 @@ button:disabled, select:disabled, input:disabled {
   margin-bottom: 5px;
 }
 .card-key-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.card-drag-grip {
+  color: var(--ink-muted);
+  font-size: 11px;
+  letter-spacing: -1.5px;
+  cursor: grab;
+  opacity: 0.45;
+  flex-shrink: 0;
+  transition: opacity 0.12s;
+}
+.task-card:hover .card-drag-grip { opacity: 0.95; }
+.card-rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  background: var(--bg-pill);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.task-card.selected .card-rank {
+  background: var(--accent);
+  color: #fff;
+}
+[data-theme="dark"] .task-card.selected .card-rank {
+  color: #14181d;
+}
 .card-key {
   font: var(--font-code);
   font-weight: 600;
@@ -1285,6 +1317,30 @@ button:disabled, select:disabled, input:disabled {
 .fit-pane.has-fade:not(.is-unfolded):not(.expanded) .fade-wrap {
   overflow: hidden !important;
   cursor: pointer;
+}
+.pane-notes.has-fade:not(.is-unfolded):not(.expanded) .rt-scroll-body {
+  overflow: hidden !important;
+}
+.primary-col.notes-unfolded .pane-desc,
+.primary-col.notes-unfolded .pane-links-inline {
+  flex: 0 0 46px !important;
+  height: 46px !important;
+  min-height: 46px !important;
+  max-height: 46px !important;
+}
+.primary-col.notes-unfolded .pane-desc > :not(.pane-head),
+.primary-col.notes-unfolded .pane-links-inline > :not(.pane-head) {
+  display: none !important;
+}
+.primary-col.notes-unfolded .pane-desc .chev,
+.primary-col.notes-unfolded .pane-links-inline .chev {
+  transform: rotate(-90deg);
+}
+.primary-col.notes-unfolded .pane-desc .pane-collapsed-preview {
+  display: inline;
+}
+.primary-col.notes-unfolded .h-splitter {
+  display: none !important;
 }
 .text-fade-mask {
   position: absolute;

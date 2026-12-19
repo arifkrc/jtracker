@@ -317,6 +317,10 @@
                     <input id="metaAssignee" type="text" placeholder="—" />
                   </label>
                   <label class="pop-field">
+                    <span>İş sırası</span>
+                    <select id="metaPosition"></select>
+                  </label>
+                  <label class="pop-field">
                     <span>Sprint</span>
                     <input id="metaSprint" type="text" placeholder="—" />
                   </label>
@@ -346,7 +350,7 @@
                     </button>
                     <div class="pane-tools">
                       <button id="btnToggleDescEdit" class="btn-quiet-xs">Düzenle</button>
-                      <button class="pane-fold-pill" data-collapse="desc" data-fold-label="desc">Devamını gör ⌄</button>
+                      <button id="btnDescShowLess" class="pane-fold-pill" style="display:none">Daha az göster ⌃</button>
                       <button class="pane-expand-btn" data-expand="desc" title="Tam alan genişlet / küçült">
                         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
                       </button>
@@ -375,7 +379,7 @@
                     </button>
                     <div class="pane-tools">
                       <button id="btnToggleLinkForm" class="btn-quiet-xs">+ Link ekle</button>
-                      <button class="pane-fold-pill" data-collapse="links" data-fold-label="links">Devamını gör ⌄</button>
+                      <button id="btnLinksShowLess" class="pane-fold-pill" style="display:none">Daha az göster ⌃</button>
                       <button class="pane-expand-btn" data-expand="links" title="Tam alan genişlet / küçült">
                         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
                       </button>
@@ -409,7 +413,7 @@
                         <button id="btnTabTaskNotes" class="mode-btn active" data-notetab="editor">Notlar</button>
                         <button id="btnTabTaskMedia" class="mode-btn" data-notetab="media">Medyalar <span id="imagesCountBadge"></span></button>
                       </div>
-                      <button class="pane-fold-pill" data-collapse="notes" data-fold-label="notes">Devamını gör ⌄</button>
+                      <button id="btnNotesShowLess" class="pane-fold-pill" style="display:none">Daha az göster ⌃</button>
                       <button class="pane-expand-btn" data-expand="notes" title="Notları genişlet / küçült">
                         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
                       </button>
@@ -417,9 +421,12 @@
                   </div>
 
                   <!-- Rich Note Editor View -->
-                  <div id="taskNotesEditorWrap" class="rt-container">
+                  <div id="taskNotesEditorWrap" class="rt-container fade-wrap">
                     <div id="taskNotesToolbar"></div>
                     <div id="taskNotesEditor" class="rt-scroll-body" data-placeholder="Not yazmaya başlayın... Görsel yapıştırmak için Cmd+V kullanabilirsiniz."></div>
+                    <div id="notesFadeMask" class="text-fade-mask" style="display:none">
+                      <button type="button" id="btnNotesReadMore" class="read-more-pill">Devamını gör ⌄</button>
+                    </div>
                   </div>
 
                   <!-- Medyalar View (Inside Notes Section) -->
@@ -707,13 +714,20 @@
         </div>
         <div class="form-row-2">
           <div class="form-group">
+            <label for="newTaskPosition">İş sırası</label>
+            <select id="newTaskPosition">
+              <option value="top">1. sıra (En üst)</option>
+              <option value="bottom">En sona ekle</option>
+            </select>
+          </div>
+          <div class="form-group">
             <label for="newTaskSprint">Sprint / Grup</label>
             <input id="newTaskSprint" type="text" placeholder="ör. Kişisel" />
           </div>
-          <div class="form-group">
-            <label for="newTaskLabels">Etiketler</label>
-            <input id="newTaskLabels" type="text" placeholder="virgülle ayırın" />
-          </div>
+        </div>
+        <div class="form-group">
+          <label for="newTaskLabels">Etiketler</label>
+          <input id="newTaskLabels" type="text" placeholder="virgülle ayırın" />
         </div>
         <div class="form-group">
           <label for="newTaskDesc">Açıklama</label>
