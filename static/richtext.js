@@ -498,6 +498,7 @@
         html = `<p>${raw}</p>`;
       }
       this.editorEl.innerHTML = html;
+      this._healNestedChecklists();
       // Ensure figures are non-editable wrappers with editable captions
       this.editorEl.querySelectorAll("figure.rt-figure").forEach((f) => {
         f.contentEditable = "false";
@@ -505,6 +506,41 @@
         if (cap) cap.contentEditable = "true";
       });
       this.onOutlineChange(this.extractHeadings());
+    }
+
+    _healNestedChecklists() {
+      // Flatten any corrupted nested .rt-check-item (e.g. inside <ol>, <li>, <p>, or another checklist)
+      const nested = [...this.editorEl.querySelectorAll(".rt-check-item")].filter(
+        (el) => el.parentElement !== this.editorEl
+      );
+      if (!nested.length) return;
+      nested.forEach((item) => {
+        const direct = this._findDirectChild(item);
+        const cb = item.querySelector('input[type="checkbox"]');
+        const checked = Boolean(cb && (cb.checked || cb.hasAttribute("checked")));
+        // Extract direct text excluding any deeper nested .rt-check-item
+        const clone = item.cloneNode(true);
+        clone.querySelectorAll(".rt-check-item, input[type='checkbox']").forEach((x) => x.remove());
+        const txt = (clone.textContent || "").trim();
+        item.remove();
+        if (!txt) return;
+        const clean = this._createChecklistNode(txt);
+        if (checked) {
+          clean.classList.add("checked");
+          const ncb = clean.querySelector('input[type="checkbox"]');
+          ncb.checked = true;
+          ncb.setAttribute("checked", "checked");
+        }
+        if (direct && direct.parentElement === this.editorEl) {
+          direct.insertAdjacentElement("afterend", clean);
+        } else {
+          this.editorEl.appendChild(clean);
+        }
+      });
+      // Remove empty leftover <ol>/<ul>/<p> shells
+      this.editorEl.querySelectorAll("ol, ul, li, p").forEach((el) => {
+        if (!el.textContent.trim() && !el.querySelector("img, input, br")) el.remove();
+      });
     }
 
     getContent() {
