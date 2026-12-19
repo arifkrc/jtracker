@@ -1991,14 +1991,22 @@
 
     initWhiteboardUI();
 
-    // Sidebar Toggle (topbar button + right-border arrow button)
+    // Sidebar Toggle (topbar button + right-border arrow + clicking collapsed rail)
     const toggleSidebar = () => {
       $("navSidebarWrap").classList.toggle("collapsed");
       if (state.activeView === "whiteboard" && whiteboard) setTimeout(() => whiteboard.resize(), 40);
       requestAnimationFrame(updateFadeMasks);
     };
     $("btnToggleSidebar").addEventListener("click", toggleSidebar);
-    $("btnSidebarEdgeToggle").addEventListener("click", toggleSidebar);
+    $("btnSidebarEdgeToggle").addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleSidebar();
+    });
+    $("navSidebarWrap").addEventListener("click", (e) => {
+      if ($("navSidebarWrap").classList.contains("collapsed") && e.target === $("navSidebarWrap")) {
+        toggleSidebar();
+      }
+    });
     document.querySelectorAll(".nav-item[data-view]").forEach((btn) => {
       btn.addEventListener("click", () => switchView(btn.dataset.view));
     });
@@ -2159,6 +2167,11 @@
       btn.addEventListener("click", () => toggleCollapsePane(btn.dataset.collapse));
     });
     document.querySelectorAll(".fit-pane .pane-head").forEach((head) => {
+      head.addEventListener("click", (e) => {
+        if (e.target.closest("button")) return;
+        const pane = head.closest(".fit-pane");
+        if (pane && pane.dataset.pane) toggleCollapsePane(pane.dataset.pane);
+      });
       head.addEventListener("dblclick", (e) => {
         if (e.target.closest("button")) return;
         const pane = head.closest(".fit-pane");
