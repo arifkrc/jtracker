@@ -121,6 +121,7 @@
 
       tb.querySelector(".rt-block").addEventListener("change", (e) => {
         this._restoreSelection();
+        this._unwrapChecklistIfInside();
         document.execCommand("formatBlock", false, e.target.value);
         this._emitChange();
       });
@@ -153,7 +154,11 @@
         const act = btn.dataset.act;
         if (cmd) {
           this._restoreSelection();
+          if (cmd === "insertOrderedList" || cmd === "insertUnorderedList") {
+            this._unwrapChecklistIfInside();
+          }
           document.execCommand(cmd, false, null);
+          this._saveSelection();
           this._emitChange();
         } else if (act === "highlight") {
           this._restoreSelection();
@@ -237,6 +242,31 @@
 
       ed.addEventListener("keyup", () => this._saveSelection());
       ed.addEventListener("mouseup", () => this._saveSelection());
+
+      // Clean Enter handling inside checklist items (never nest checkboxes!)
+      ed.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" || e.shiftKey) return;
+        const item = this._currentChecklistItem();
+        if (!item) return;
+        e.preventDefault();
+        const span = item.querySelector(".rt-check-text") || item.querySelector("span");
+        const txt = (span ? span.textContent : "").trim();
+        if (!txt) {
+          // Empty checklist item -> exit checklist cleanly into a normal paragraph
+          const p = document.createElement("p");
+          p.innerHTML = "<br>";
+          item.replaceWith(p);
+          this._placeCaretInside(p, false);
+        } else {
+          // Create a clean sibling checklist item right below
+          const next = this._createChecklistNode("");
+          item.insertAdjacentElement("afterend", next);
+          const nextSpan = next.querySelector(".rt-check-text");
+          this._placeCaretInside(nextSpan, false);
+        }
+        this._saveSelection();
+        this._emitChange();
+      });
 
       // Interactive checkboxes inside contenteditable
       ed.addEventListener("change", (e) => {
@@ -356,10 +386,79 @@
       }
     }
 
+    _findDirectChild(node) {
+      let cur = node && node.nodeType === 3 ? node.parentElement : node;
+      while (cur && cur !== this.editorEl && cur.parentElement !== this.editorEl) {
+        cur = cur.parentElement;
+      }
+      return cur && cur.parentElement === this.editorEl ? cur : null;
+    }
+
+    _currentChecklistItem() {
+      const sel = window.getSelection();
+      if (!sel || !sel.rangeCount) return null;
+      const node = sel.getRangeAt(0).startContainer;
+      const el = node.nodeType === 3 ? node.parentElement : node;
+      return el && this.editorEl.contains(el) ? el.closest(".rt-check-item") : null;
+    }
+
+    _unwrapChecklistIfInside() {
+      const item = this._currentChecklistItem();
+      if (!item) return;
+      const span = item.querySelector(".rt-check-text") || item.querySelector("span");
+      const p = document.createElement("p");
+      p.textContent = (span ? span.textContent : item.textContent || "").trim() || "\u00A0";
+      item.replaceWith(p);
+      this._placeCaretInside(p, false);
+      this._saveSelection();
+    }
+
+    _createChecklistNode(initialText = "Yapılacak madde") {
+      const div = document.createElement("div");
+      div.className = "rt-check-item";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      const span = document.createElement("span");
+      span.className = "rt-check-text";
+      if (initialText) span.textContent = initialText;
+      else span.innerHTML = "<br>";
+      div.appendChild(cb);
+      div.appendChild(span);
+      return div;
+    }
+
+    _placeCaretInside(el, selectAll = false) {
+      if (!el) return;
+      this.editorEl.focus();
+      const range = document.createRange();
+      if (selectAll) {
+        range.selectNodeContents(el);
+      } else {
+        range.selectNodeContents(el);
+        range.collapse(false);
+      }
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      this.savedRange = range.cloneRange();
+    }
+
     _insertChecklistItem() {
       this._restoreSelection();
-      const html = `<div class="rt-check-item"><input type="checkbox" /> <span>Yapılacak madde</span></div><p><br></p>`;
-      document.execCommand("insertHTML", false, html);
+      const sel = window.getSelection();
+      const anchorNode = sel && sel.rangeCount ? sel.getRangeAt(0).startContainer : null;
+      const directBlock = this._findDirectChild(anchorNode);
+      const item = this._createChecklistNode("Yapılacak madde");
+
+      if (directBlock) {
+        // Always insert as a clean top-level sibling — NEVER inside <ol>, <ul>, or another checklist!
+        directBlock.insertAdjacentElement("afterend", item);
+      } else {
+        this.editorEl.appendChild(item);
+      }
+
+      const span = item.querySelector(".rt-check-text");
+      this._placeCaretInside(span, true);
       this._emitChange();
     }
 

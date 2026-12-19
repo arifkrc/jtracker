@@ -2077,6 +2077,9 @@
     applyCardLayout((cfg.ui && cfg.ui.card_layout) || "list");
     applyLeftPaneWidth((cfg.ui && cfg.ui.left_pane_width) || 310);
     applySideColWidth((cfg.ui && cfg.ui.side_col_width) || 295);
+    if (window.innerWidth <= 780) {
+      $("navSidebarWrap").classList.add("collapsed");
+    }
 
     refreshFilterOptions();
     if (!preserveSelection || !selectedTask()) {
