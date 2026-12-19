@@ -179,7 +179,7 @@ button:disabled, select:disabled, input:disabled {
   background: var(--bg-canvas);
   border-bottom: 1px solid var(--border);
   display: grid;
-  grid-template-columns: 200px minmax(260px, 560px) 1fr;
+  grid-template-columns: 175px minmax(240px, 540px) 1fr;
   align-items: center;
   gap: 14px;
   flex-shrink: 0;
@@ -427,8 +427,9 @@ button:disabled, select:disabled, input:disabled {
 
 .sidebar-edge-toggle {
   position: absolute;
-  top: 18px;
+  top: 50%;
   right: -12px;
+  transform: translateY(-50%);
   z-index: 40;
   width: 24px;
   height: 24px;
@@ -440,7 +441,7 @@ button:disabled, select:disabled, input:disabled {
   place-items: center;
   cursor: pointer;
   box-shadow: 0 2px 6px rgba(9, 30, 66, 0.14);
-  transition: background 0.14s, color 0.14s, border-color 0.14s, transform 0.16s;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
 }
 .sidebar-edge-toggle:hover {
   background: var(--accent);
@@ -448,6 +449,9 @@ button:disabled, select:disabled, input:disabled {
   color: #fff;
 }
 [data-theme="dark"] .sidebar-edge-toggle:hover { color: #14181d; }
+.sidebar-edge-toggle svg {
+  transition: transform 0.16s ease;
+}
 .nav-sidebar-wrap.collapsed .sidebar-edge-toggle svg {
   transform: rotate(180deg);
 }
@@ -666,12 +670,15 @@ button:disabled, select:disabled, input:disabled {
   gap: 6px;
   margin-bottom: 5px;
 }
-.card-key-line { display: flex; align-items: center; gap: 6px; }
+.card-key-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .card-key {
   font: var(--font-code);
   font-weight: 600;
   font-variant-numeric: slashed-zero tabular-nums;
   color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .prio-indicator { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
 .prio-indicator.high { background: var(--prio-high); }
@@ -965,8 +972,8 @@ button:disabled, select:disabled, input:disabled {
 .detail-col { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; gap: 12px; }
 .primary-col { flex: 1 1 auto; min-width: 320px; }
 .side-col {
-  width: 280px;
-  min-width: 220px;
+  width: 295px;
+  min-width: 240px;
   max-width: 48%;
   flex-shrink: 0;
   background: transparent;
@@ -989,7 +996,7 @@ button:disabled, select:disabled, input:disabled {
 
 /* 1. Talep içeriği */
 .pane-desc {
-  height: 170px;
+  height: 185px;
   min-height: 92px;
   max-height: 55%;
   flex-shrink: 0;
@@ -1342,20 +1349,26 @@ button:disabled, select:disabled, input:disabled {
   background: transparent;
   color: var(--ink);
   font-family: inherit;
-  font-size: 15.5px;
+  font-size: 15px;
   font-weight: 700;
   letter-spacing: -0.01em;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   padding: 4px 4px 4px 0;
   cursor: pointer;
   min-width: 0;
   flex: 1;
+  overflow: hidden;
 }
 .pane-toggle-title:hover { color: var(--accent-ink); }
 .pane-toggle-title .chev { transition: transform 0.14s ease; flex-shrink: 0; color: var(--ink-secondary); }
-.pane-title-txt { font-weight: 700; white-space: nowrap; }
+.pane-title-txt {
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .pane-collapsed-preview {
   font-size: 13.5px;
   font-weight: 500;
@@ -1717,16 +1730,19 @@ figure.rt-figure.rt-align-full {
 .updates-pane-body { padding: 10px 12px 16px !important; }
 
 .update-composer-card {
-  background: var(--bg-canvas);
+  background: var(--bg-subtle);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 8px;
+  border-radius: var(--radius-medium);
+  padding: 9px 10px;
   margin-bottom: 12px;
   display: flex;
   flex-direction: column;
   gap: 5px;
 }
-.update-composer-card:focus-within { border-color: var(--accent); }
+.update-composer-card:focus-within {
+  border-color: var(--accent);
+  background: var(--bg-canvas);
+}
 
 .upd-title-input {
   width: 100%;

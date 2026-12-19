@@ -82,7 +82,7 @@
     descUnfolded: false,
     linksUnfolded: false,
     expandedPane: null,
-    collapsedPanes: { desc: true, links: true, notes: true, updates: true },
+    collapsedPanes: {},
     metaDrawerOpen: false,
     linkFormOpen: false,
     linkAutoSuggested: false,
@@ -212,7 +212,7 @@
   }
 
   function applySideColWidth(px) {
-    const clamped = Math.max(210, Math.min(460, Number(px) || 270));
+    const clamped = Math.max(240, Math.min(460, Number(px) || 295));
     $("sideCol").style.width = `${clamped}px`;
   }
 
@@ -710,7 +710,7 @@
     state.descUnfolded = false;
     state.linksUnfolded = false;
     state.expandedPane = null;
-    state.collapsedPanes = { desc: true, links: true, notes: true, updates: true };
+    state.collapsedPanes = {};
     state.metaDrawerOpen = false;
     state.linkFormOpen = false;
     state.expandedUpdateIdx.clear();
@@ -1945,7 +1945,7 @@
     applyTheme((cfg.ui && cfg.ui.theme) || "light");
     applyCardLayout((cfg.ui && cfg.ui.card_layout) || "list");
     applyLeftPaneWidth((cfg.ui && cfg.ui.left_pane_width) || 310);
-    applySideColWidth((cfg.ui && cfg.ui.side_col_width) || 270);
+    applySideColWidth((cfg.ui && cfg.ui.side_col_width) || 295);
 
     refreshFilterOptions();
     if (!preserveSelection || !selectedTask()) {
