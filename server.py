@@ -321,7 +321,7 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/health":
-                self._send_json({"ok": True})
+                self._send_json({"ok": True, "api_version": 2})
                 return
 
             if path == "/api/config":
@@ -329,12 +329,6 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
                 safe = config_store.mask_config_for_client(cfg)
                 safe["resolved_vault_dir"] = str(config_store.get_vault_dir(cfg))
                 self._send_json(safe)
-                return
-
-            if path == "/api/links/resolve":
-                url = str(body.get("url") or "").strip()
-                info = _resolve_link_metadata(url)
-                self._send_json(info)
                 return
 
             if path == "/api/filters":
@@ -378,82 +372,6 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
                     self._send_error_json("Whiteboard bulunamadı.", HTTPStatus.NOT_FOUND)
                     return
                 self._send_json({"board": board})
-                return
-
-            if path == "/api/links/resolve":
-                url = str(body.get("url") or "").strip()
-                info = _resolve_link_metadata(url)
-                self._send_json(info)
-                return
-
-            if path == "/api/filters":
-                name = str(body.get("name") or "").strip()
-                if not name:
-                    self._send_error_json("Filtre adı boş olamaz.", HTTPStatus.BAD_REQUEST)
-                    return
-                cfg = config_store.load_config()
-                items = list(cfg.get("saved_filters") or [])
-                fid = f"flt_{storage._sanitize_slug(name, 'filtre')}_{len(items) + 1}"
-                item = {
-                    "id": fid,
-                    "name": name,
-                    "favorite": bool(body.get("favorite", False)),
-                    "filters": body.get("filters") if isinstance(body.get("filters"), dict) else {},
-                    "jql": str(body.get("jql") or "").strip(),
-                }
-                items.append(item)
-                cfg["saved_filters"] = items
-                config_store.save_config(cfg)
-                self._send_json({"filter": item, "filters": items}, HTTPStatus.CREATED)
-                return
-
-            if path == "/api/notes":
-                vault_dir = config_store.get_vault_dir()
-                note = storage.create_note(vault_dir, body)
-                self._send_json({"note": note}, HTTPStatus.CREATED)
-                return
-
-            if path.startswith("/api/notes/") and path.endswith("/images"):
-                note_id = path[len("/api/notes/") : -len("/images")].strip("/")
-                vault_dir = config_store.get_vault_dir()
-                custom_name = str(body.get("name") or "").strip()
-                if not custom_name:
-                    self._send_error_json("Görsel için dosya adı zorunludur.", HTTPStatus.BAD_REQUEST, code="name_required")
-                    return
-                res = storage.save_note_image(
-                    vault_dir=vault_dir,
-                    note_id=note_id,
-                    custom_name=custom_name,
-                    data_base64=str(body.get("data_base64") or ""),
-                    original_filename=str(body.get("original_filename") or ""),
-                    mime_type=str(body.get("mime_type") or ""),
-                    caption=str(body.get("caption") or ""),
-                    overwrite=bool(body.get("overwrite", False)),
-                )
-                self._send_json(res, HTTPStatus.CREATED)
-                return
-
-            if path == "/api/boards":
-                vault_dir = config_store.get_vault_dir()
-                board = storage.create_board(vault_dir, body)
-                self._send_json({"board": board}, HTTPStatus.CREATED)
-                return
-
-            if path == "/api/boards/images":
-                vault_dir = config_store.get_vault_dir()
-                custom_name = str(body.get("name") or "").strip()
-                if not custom_name:
-                    self._send_error_json("Görsel için dosya adı zorunludur.", HTTPStatus.BAD_REQUEST, code="name_required")
-                    return
-                res = storage.save_board_image(
-                    vault_dir=vault_dir,
-                    custom_name=custom_name,
-                    data_base64=str(body.get("data_base64") or ""),
-                    original_filename=str(body.get("original_filename") or ""),
-                    mime_type=str(body.get("mime_type") or ""),
-                    overwrite=bool(body.get("overwrite", False)),
-                )
-                self._send_json(res, HTTPStatus.CREATED)
                 return
 
             if path == "/api/tasks":
@@ -872,6 +790,10 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
             self._send_error_json(f"Sunucu hatası: {exc}", HTTPStatus.INTERNAL_SERVER_ERROR)
 
 
+class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="JiraNote lokal web sunucusu")
     parser.add_argument("--host", default="127.0.0.1", help="Dinlenecek host (varsayılan: 127.0.0.1)")
@@ -882,7 +804,7 @@ def main() -> None:
     _ensure_initial_demo()
     vault_dir = config_store.get_vault_dir()
 
-    server = ThreadingHTTPServer((args.host, args.port), JiraNoteHandler)
+    server = ReusableThreadingHTTPServer((args.host, args.port), JiraNoteHandler)
     url = f"http://{args.host}:{args.port}"
     print(f"JiraNote çalışıyor: {url}")
     print(f"Aktif Not Klasörü (Vault): {vault_dir}")

@@ -1,13 +1,23 @@
-/* JiraNote Infinite Freespace Whiteboard (Excalidraw-inspired) */
+/* JiraNote Infinite Freespace Whiteboard (Excalidraw-inspired, Optimized & Movable) */
 
 (function (global) {
   "use strict";
 
-  const STROKE_COLORS = ["#172b4d", "#1a73e8", "#0b8043", "#d93025", "#e37400", "#8e24aa"];
-  const FILL_COLORS = ["transparent", "#e8f0fe", "#e6f4ea", "#fef9c3", "#fce8e6", "#f3e8ff", "#ffffff"];
+  const STROKE_COLORS = ["#172b4d", "#0c66e4", "#216e4e", "#c9372c", "#e56910", "#8e24aa"];
+  const FILL_COLORS = ["transparent", "#e9f2ff", "#dcfff1", "#fef9c3", "#ffeceb", "#f3e8ff", "#ffffff"];
 
   function uid() {
     return "el_" + Math.random().toString(36).slice(2, 10);
+  }
+
+  function distToSegment(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+    let t = ((px - x1) * dx + (py - y1) * dy) / lenSq;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
   }
 
   class Whiteboard {
@@ -17,12 +27,14 @@
       this.ctx = this.canvas.getContext("2d");
       this.onChange = opts.onChange || (() => {});
       this.onRequestImage = opts.onRequestImage || (() => {});
+      this.onToolChange = opts.onToolChange || (() => {});
+      this.onZoomChange = opts.onZoomChange || (() => {});
 
       this.elements = [];
       this.viewport = { x: 0, y: 0, zoom: 1 };
       this.tool = "select";
       this.strokeColor = "#172b4d";
-      this.fillColor = "#e8f0fe";
+      this.fillColor = "#e9f2ff";
       this.strokeWidth = 2;
 
       this.selectedId = null;
@@ -31,7 +43,9 @@
       this.imageCache = new Map();
 
       this._isDragging = false;
+      this._moved = false;
       this._mode = null; // "pan" | "move" | "resize" | "draw"
+      this._resizeHandle = null; // "nw"|"ne"|"sw"|"se"|"start"|"end"
       this._startWorld = null;
       this._startScreen = null;
       this._origViewport = null;
@@ -39,41 +53,65 @@
       this._draftEl = null;
       this._spaceDown = false;
       this._textEditor = null;
+      this._editingEl = null;
+      this._rafId = null;
 
       this._bindEvents();
+      if (typeof ResizeObserver !== "undefined") {
+        this._ro = new ResizeObserver(() => this.resize());
+        this._ro.observe(this.container);
+      }
       this.resize();
+    }
+
+    scheduleRender() {
+      if (this._rafId) return;
+      this._rafId = requestAnimationFrame(() => {
+        this._rafId = null;
+        this.render();
+      });
     }
 
     resize() {
       const rect = this.container.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
       const dpr = window.devicePixelRatio || 1;
-      this.canvas.width = Math.round(rect.width * dpr);
-      this.canvas.height = Math.round(rect.height * dpr);
-      this.canvas.style.width = `${rect.width}px`;
-      this.canvas.style.height = `${rect.height}px`;
+      const targetW = Math.round(rect.width * dpr);
+      const targetH = Math.round(rect.height * dpr);
+      if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+        this.canvas.width = targetW;
+        this.canvas.height = targetH;
+        this.canvas.style.width = `${rect.width}px`;
+        this.canvas.style.height = `${rect.height}px`;
+      }
       this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       this.render();
     }
 
     load(board) {
+      this._commitAndCloseInlineEditor();
       this.elements = JSON.parse(JSON.stringify((board && board.elements) || []));
       this.viewport = Object.assign({ x: 0, y: 0, zoom: 1 }, (board && board.viewport) || {});
       this.selectedId = null;
       this.history = [];
       this.redoStack = [];
-      this._closeInlineEditor();
+      this.setTool("select");
       this.resize();
       this.render();
+      this.onZoomChange(this.viewport.zoom);
     }
 
     setTool(tool) {
-      this.tool = tool;
-      this._updateCursor();
       if (tool === "image") {
         this.onRequestImage(this);
         this.tool = "select";
+        this.onToolChange("select");
+        this._updateCursor();
+        return;
       }
+      this.tool = tool;
+      this.onToolChange(tool);
+      this._updateCursor();
     }
 
     setStyle(patch) {
@@ -88,21 +126,20 @@
           sel.fill = patch.fillColor;
         }
         if (patch.strokeWidth !== undefined) sel.strokeWidth = this.strokeWidth;
-        this.render();
+        this.scheduleRender();
         this._emitChange();
       }
     }
 
     zoomBy(factor) {
       const rect = this.container.getBoundingClientRect();
-      const cx = rect.width / 2;
-      const cy = rect.height / 2;
-      this._zoomAt(cx, cy, factor);
+      this._zoomAt(rect.width / 2, rect.height / 2, factor);
     }
 
     resetView() {
       this.viewport = { x: 0, y: 0, zoom: 1 };
       this.render();
+      this.onZoomChange(1);
       this._emitChange();
     }
 
@@ -133,18 +170,9 @@
       this._emitChange();
     }
 
-    clearAll() {
-      if (!this.elements.length) return;
-      this._pushHistory();
-      this.elements = [];
-      this.selectedId = null;
-      this.render();
-      this._emitChange();
-    }
-
     addImage(url, label = "") {
       const rect = this.container.getBoundingClientRect();
-      const center = this.screenToWorld(rect.width / 2, rect.height / 2);
+      const center = this.screenToWorld((rect.width || 600) / 2, (rect.height || 400) / 2);
       const img = new Image();
       img.onload = () => {
         const maxW = 360;
@@ -165,7 +193,7 @@
         };
         this.elements.push(el);
         this.selectedId = el.id;
-        this.tool = "select";
+        this.setTool("select");
         this.render();
         this._emitChange();
       };
@@ -213,10 +241,33 @@
       return this.elements.find((e) => e.id === this.selectedId) || null;
     }
 
-    _updateCursor() {
-      if (this._spaceDown || this.tool === "pan") {
+    _updateCursor(hoverWorld = null) {
+      if (this._spaceDown || this.tool === "pan" || this._mode === "pan") {
         this.canvas.style.cursor = this._isDragging ? "grabbing" : "grab";
-      } else if (this.tool === "select") {
+        return;
+      }
+      if (this._mode === "move") {
+        this.canvas.style.cursor = "grabbing";
+        return;
+      }
+      if (this.tool === "select") {
+        if (hoverWorld) {
+          const sel = this._getSelected();
+          const handle = sel ? this._hitHandle(sel, hoverWorld.x, hoverWorld.y) : null;
+          if (handle) {
+            this.canvas.style.cursor =
+              handle === "nw" || handle === "se"
+                ? "nwse-resize"
+                : handle === "ne" || handle === "sw"
+                ? "nesw-resize"
+                : "grab";
+            return;
+          }
+          if (this._hitTest(hoverWorld.x, hoverWorld.y)) {
+            this.canvas.style.cursor = "move";
+            return;
+          }
+        }
         this.canvas.style.cursor = "default";
       } else if (this.tool === "text") {
         this.canvas.style.cursor = "text";
@@ -231,50 +282,86 @@
       this.viewport.zoom = nextZoom;
       this.viewport.x = sx - before.x * nextZoom;
       this.viewport.y = sy - before.y * nextZoom;
-      this.render();
-      if (this.onZoomChange) this.onZoomChange(nextZoom);
+      this.scheduleRender();
+      this.onZoomChange(nextZoom);
     }
 
     _bounds(el) {
       if (el.type === "arrow" || el.type === "line") {
         const minX = Math.min(el.x, el.x2);
         const minY = Math.min(el.y, el.y2);
-        return { x: minX, y: minY, w: Math.max(12, Math.abs(el.x2 - el.x)), h: Math.max(12, Math.abs(el.y2 - el.y)) };
+        return {
+          x: minX,
+          y: minY,
+          w: Math.abs(el.x2 - el.x),
+          h: Math.abs(el.y2 - el.y),
+        };
       }
       if (el.type === "pen") {
         const pts = el.points || [];
         if (!pts.length) return { x: 0, y: 0, w: 1, h: 1 };
         let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-        pts.forEach((p) => {
+        for (let i = 0; i < pts.length; i++) {
+          const p = pts[i];
           if (p.x < minX) minX = p.x;
           if (p.y < minY) minY = p.y;
           if (p.x > maxX) maxX = p.x;
           if (p.y > maxY) maxY = p.y;
-        });
+        }
         return { x: minX - 4, y: minY - 4, w: Math.max(12, maxX - minX + 8), h: Math.max(12, maxY - minY + 8) };
       }
-      return { x: el.x, y: el.y, w: el.w || 120, h: el.h || 40 };
+      return { x: el.x, y: el.y, w: el.w || 140, h: el.h || 44 };
     }
 
     _hitTest(wx, wy) {
+      const tol = 9 / this.viewport.zoom;
       for (let i = this.elements.length - 1; i >= 0; i--) {
         const el = this.elements[i];
+        if (el.type === "arrow" || el.type === "line") {
+          if (distToSegment(wx, wy, el.x, el.y, el.x2, el.y2) <= tol) return el;
+          continue;
+        }
+        if (el.type === "pen") {
+          const pts = el.points || [];
+          for (let j = 1; j < pts.length; j++) {
+            if (distToSegment(wx, wy, pts[j - 1].x, pts[j - 1].y, pts[j].x, pts[j].y) <= tol) return el;
+          }
+          continue;
+        }
         const b = this._bounds(el);
-        const pad = 6 / this.viewport.zoom;
-        if (wx >= b.x - pad && wx <= b.x + b.w + pad && wy >= b.y - pad && wy <= b.y + b.h + pad) {
+        if (wx >= b.x - tol && wx <= b.x + b.w + tol && wy >= b.y - tol && wy <= b.y + b.h + tol) {
           return el;
         }
       }
       return null;
     }
 
-    _hitResizeHandle(el, wx, wy) {
-      if (!el || el.type === "pen") return false;
+    _getHandles(el) {
+      if (!el || el.type === "pen") return [];
+      if (el.type === "arrow" || el.type === "line") {
+        return [
+          { name: "start", x: el.x, y: el.y },
+          { name: "end", x: el.x2, y: el.y2 },
+        ];
+      }
       const b = this._bounds(el);
-      const hx = el.type === "arrow" || el.type === "line" ? el.x2 : b.x + b.w;
-      const hy = el.type === "arrow" || el.type === "line" ? el.y2 : b.y + b.h;
+      return [
+        { name: "nw", x: b.x, y: b.y },
+        { name: "ne", x: b.x + b.w, y: b.y },
+        { name: "sw", x: b.x, y: b.y + b.h },
+        { name: "se", x: b.x + b.w, y: b.y + b.h },
+      ];
+    }
+
+    _hitHandle(el, wx, wy) {
       const tol = 10 / this.viewport.zoom;
-      return Math.abs(wx - hx) <= tol && Math.abs(wy - hy) <= tol;
+      const handles = this._getHandles(el);
+      for (let i = 0; i < handles.length; i++) {
+        if (Math.hypot(wx - handles[i].x, wy - handles[i].y) <= tol) {
+          return handles[i].name;
+        }
+      }
+      return null;
     }
 
     // ---------- Events ----------
@@ -282,13 +369,23 @@
       const c = this.canvas;
 
       c.addEventListener("mousedown", (e) => {
-        this._closeInlineEditor();
+        if (e.button !== 0 && e.button !== 1) return;
+        // Commit any open text edit BEFORE handling canvas click!
+        this._commitAndCloseInlineEditor();
+        // Ensure canvas resolution matches layout right before interaction
         const rect = c.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const dpr = window.devicePixelRatio || 1;
+        if (Math.abs(c.width - Math.round(rect.width * dpr)) > 2) {
+          this.resize();
+        }
+
         const sx = e.clientX - rect.left;
         const sy = e.clientY - rect.top;
         const w = this.screenToWorld(sx, sy);
 
         this._isDragging = true;
+        this._moved = false;
         this._startScreen = { x: sx, y: sy };
         this._startWorld = w;
 
@@ -301,9 +398,11 @@
 
         if (this.tool === "select") {
           const sel = this._getSelected();
-          if (sel && this._hitResizeHandle(sel, w.x, w.y)) {
+          const handle = sel ? this._hitHandle(sel, w.x, w.y) : null;
+          if (sel && handle) {
             this._pushHistory();
             this._mode = "resize";
+            this._resizeHandle = handle;
             this._origEl = JSON.parse(JSON.stringify(sel));
             return;
           }
@@ -317,6 +416,7 @@
             this._mode = "pan";
             this._origViewport = { ...this.viewport };
           }
+          this._updateCursor(w);
           this.render();
           return;
         }
@@ -336,7 +436,7 @@
           this.elements.push(el);
           this.selectedId = el.id;
           this._isDragging = false;
-          this.tool = "select";
+          this.setTool("select");
           this.render();
           this._openInlineEditor(el);
           return;
@@ -359,7 +459,7 @@
           this.elements.push(el);
           this.selectedId = el.id;
           this._isDragging = false;
-          this.tool = "select";
+          this.setTool("select");
           this.render();
           this._openInlineEditor(el);
           return;
@@ -407,16 +507,27 @@
       });
 
       window.addEventListener("mousemove", (e) => {
-        if (!this._isDragging) return;
+        if (this.container.offsetParent === null) return;
         const rect = c.getBoundingClientRect();
         const sx = e.clientX - rect.left;
         const sy = e.clientY - rect.top;
         const w = this.screenToWorld(sx, sy);
 
+        if (!this._isDragging) {
+          if (sx >= 0 && sy >= 0 && sx <= rect.width && sy <= rect.height) {
+            this._updateCursor(w);
+          }
+          return;
+        }
+
+        if (Math.hypot(sx - this._startScreen.x, sy - this._startScreen.y) > 3) {
+          this._moved = true;
+        }
+
         if (this._mode === "pan") {
           this.viewport.x = this._origViewport.x + (sx - this._startScreen.x);
           this.viewport.y = this._origViewport.y + (sy - this._startScreen.y);
-          this.render();
+          this.scheduleRender();
           return;
         }
 
@@ -435,19 +546,46 @@
             sel.x = this._origEl.x + dx;
             sel.y = this._origEl.y + dy;
           }
-          this.render();
+          this.scheduleRender();
           return;
         }
 
         if (this._mode === "resize" && sel && this._origEl) {
+          const h = this._resizeHandle;
           if (sel.type === "arrow" || sel.type === "line") {
-            sel.x2 = w.x;
-            sel.y2 = w.y;
+            if (h === "start") {
+              sel.x = w.x;
+              sel.y = w.y;
+            } else {
+              sel.x2 = w.x;
+              sel.y2 = w.y;
+            }
           } else {
-            sel.w = Math.max(40, w.x - sel.x);
-            sel.h = Math.max(30, w.y - sel.y);
+            const origRight = this._origEl.x + this._origEl.w;
+            const origBottom = this._origEl.y + this._origEl.h;
+            if (h === "se") {
+              sel.w = Math.max(40, w.x - sel.x);
+              sel.h = Math.max(30, w.y - sel.y);
+            } else if (h === "nw") {
+              const nx = Math.min(origRight - 40, w.x);
+              const ny = Math.min(origBottom - 30, w.y);
+              sel.x = nx;
+              sel.y = ny;
+              sel.w = origRight - nx;
+              sel.h = origBottom - ny;
+            } else if (h === "ne") {
+              const ny = Math.min(origBottom - 30, w.y);
+              sel.y = ny;
+              sel.w = Math.max(40, w.x - sel.x);
+              sel.h = origBottom - ny;
+            } else if (h === "sw") {
+              const nx = Math.min(origRight - 40, w.x);
+              sel.x = nx;
+              sel.w = origRight - nx;
+              sel.h = Math.max(30, w.y - sel.y);
+            }
           }
-          this.render();
+          this.scheduleRender();
           return;
         }
 
@@ -464,7 +602,7 @@
             el.w = Math.max(10, Math.abs(w.x - this._startWorld.x));
             el.h = Math.max(10, Math.abs(w.y - this._startWorld.y));
           }
-          this.render();
+          this.scheduleRender();
         }
       });
 
@@ -472,13 +610,46 @@
         if (!this._isDragging) return;
         this._isDragging = false;
         const finishedMode = this._mode;
+        const draft = this._draftEl;
+        const moved = this._moved;
+
         this._mode = null;
+        this._resizeHandle = null;
         this._draftEl = null;
         this._origEl = null;
-        this._updateCursor();
-        if (finishedMode && finishedMode !== "pan") {
+
+        if (finishedMode === "draw" && draft) {
+          if (draft.type === "rect" || draft.type === "ellipse") {
+            if (!moved || (draft.w < 12 && draft.h < 12)) {
+              draft.w = 160;
+              draft.h = 84;
+              draft.x -= 80;
+              draft.y -= 42;
+            }
+            // Auto-return to Select so the user can immediately drag/move the shape!
+            this.setTool("select");
+          } else if (draft.type === "arrow" || draft.type === "line") {
+            if (Math.hypot(draft.x2 - draft.x, draft.y2 - draft.y) < 8) {
+              this.elements = this.elements.filter((e) => e.id !== draft.id);
+              this.selectedId = null;
+            } else {
+              this.setTool("select");
+            }
+          } else if (draft.type === "pen" && draft.points.length < 2) {
+            this.elements = this.elements.filter((e) => e.id !== draft.id);
+            this.selectedId = null;
+          }
+          this.render();
           this._emitChange();
+        } else if (finishedMode === "move" || finishedMode === "resize") {
+          if (moved) {
+            this._emitChange();
+          } else {
+            // Clicked without dragging — don't pollute undo stack
+            this.history.pop();
+          }
         }
+        this._updateCursor();
       });
 
       c.addEventListener("dblclick", (e) => {
@@ -502,21 +673,23 @@
           if (e.ctrlKey || e.metaKey) {
             this._zoomAt(sx, sy, e.deltaY < 0 ? 1.08 : 0.92);
           } else {
-            // Trackpad two-finger pan like Excalidraw!
             this.viewport.x -= e.deltaX;
             this.viewport.y -= e.deltaY;
-            this.render();
+            this.scheduleRender();
           }
         },
         { passive: false }
       );
 
       window.addEventListener("keydown", (e) => {
-        if (this.container.offsetParent === null) return; // only active when whiteboard is visible
-        if (["INPUT", "TEXTAREA"].includes(document.activeElement.tagName) || document.activeElement.isContentEditable) {
+        if (this.container.offsetParent === null) return;
+        const active = document.activeElement;
+        if (active && (["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName) || active.isContentEditable)) {
           return;
         }
+        const key = e.key.toLowerCase();
         if (e.code === "Space") {
+          e.preventDefault();
           this._spaceDown = true;
           this._updateCursor();
         } else if (e.key === "Delete" || e.key === "Backspace") {
@@ -524,10 +697,16 @@
             e.preventDefault();
             this.deleteSelected();
           }
-        } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+        } else if ((e.metaKey || e.ctrlKey) && key === "z") {
           e.preventDefault();
           if (e.shiftKey) this.redo();
           else this.undo();
+        } else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+          const toolKeys = { v: "select", h: "pan", r: "rect", o: "ellipse", a: "arrow", l: "line", p: "pen", t: "text", s: "sticky" };
+          if (toolKeys[key]) {
+            e.preventDefault();
+            this.setTool(toolKeys[key]);
+          }
         }
       });
 
@@ -537,48 +716,50 @@
           this._updateCursor();
         }
       });
-
-      window.addEventListener("resize", () => {
-        if (this.container.offsetParent !== null) this.resize();
-      });
     }
 
     _openInlineEditor(el) {
-      this._closeInlineEditor();
+      this._commitAndCloseInlineEditor();
       const ta = document.createElement("textarea");
       ta.className = "wb-inline-editor";
       ta.value = el.text || "";
       const pos = this.worldToScreen(el.x, el.y);
       ta.style.left = `${pos.x}px`;
       ta.style.top = `${pos.y}px`;
-      ta.style.width = `${Math.max(120, (el.w || 180) * this.viewport.zoom)}px`;
-      ta.style.height = `${Math.max(44, (el.h || 60) * this.viewport.zoom)}px`;
+      ta.style.width = `${Math.max(140, (el.w || 180) * this.viewport.zoom)}px`;
+      ta.style.height = `${Math.max(48, (el.h || 60) * this.viewport.zoom)}px`;
       ta.style.fontSize = `${Math.round(14 * this.viewport.zoom)}px`;
 
-      const commit = () => {
-        el.text = ta.value;
-        if (el.type === "text" && !el.text.trim()) {
-          this.elements = this.elements.filter((x) => x.id !== el.id);
-        }
-        this._closeInlineEditor();
-        this.render();
-        this._emitChange();
-      };
-      ta.addEventListener("blur", commit);
+      ta.addEventListener("blur", () => this._commitAndCloseInlineEditor());
       ta.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") commit();
+        if (e.key === "Escape" || ((e.metaKey || e.ctrlKey) && e.key === "Enter")) {
+          e.preventDefault();
+          this._commitAndCloseInlineEditor();
+        }
       });
 
       this.container.appendChild(ta);
       this._textEditor = ta;
+      this._editingEl = el;
       setTimeout(() => ta.focus(), 10);
     }
 
-    _closeInlineEditor() {
-      if (this._textEditor) {
-        this._textEditor.remove();
-        this._textEditor = null;
+    _commitAndCloseInlineEditor() {
+      if (!this._textEditor) return;
+      const ta = this._textEditor;
+      const el = this._editingEl;
+      this._textEditor = null;
+      this._editingEl = null;
+      if (el) {
+        el.text = ta.value;
+        if (el.type === "text" && !el.text.trim()) {
+          this.elements = this.elements.filter((x) => x.id !== el.id);
+          if (this.selectedId === el.id) this.selectedId = null;
+        }
       }
+      ta.remove();
+      this.render();
+      this._emitChange();
     }
 
     // ---------- Rendering ----------
@@ -590,13 +771,13 @@
       if (!w || !h) return;
 
       const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-      ctx.fillStyle = isDark ? "#18191c" : "#fafbfc";
+      ctx.fillStyle = isDark ? "#14181d" : "#fafbfc";
       ctx.fillRect(0, 0, w, h);
 
       // Infinite subtle dot grid
       const step = 24 * this.viewport.zoom;
       if (step >= 10) {
-        ctx.fillStyle = isDark ? "rgba(255,255,255,0.08)" : "rgba(23,43,77,0.12)";
+        ctx.fillStyle = isDark ? "rgba(255,255,255,0.09)" : "rgba(23,43,77,0.12)";
         const ox = ((this.viewport.x % step) + step) % step;
         const oy = ((this.viewport.y % step) + step) % step;
         for (let x = ox; x < w; x += step) {
@@ -610,7 +791,9 @@
       ctx.translate(this.viewport.x, this.viewport.y);
       ctx.scale(this.viewport.zoom, this.viewport.zoom);
 
-      this.elements.forEach((el) => this._drawElement(ctx, el, isDark));
+      for (let i = 0; i < this.elements.length; i++) {
+        this._drawElement(ctx, this.elements[i], isDark);
+      }
 
       const sel = this._getSelected();
       if (sel) this._drawSelection(ctx, sel);
@@ -622,14 +805,14 @@
       ctx.save();
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
-      const stroke = el.stroke || (isDark ? "#e2e8f0" : "#172b4d");
+      const stroke = el.stroke || (isDark ? "#e6edf3" : "#172b4d");
       ctx.strokeStyle = stroke;
       ctx.lineWidth = el.strokeWidth || 2;
 
       if (el.type === "rect" || el.type === "sticky") {
         const r = el.type === "sticky" ? 6 : 10;
         if (el.type === "sticky") {
-          ctx.shadowColor = "rgba(0,0,0,0.12)";
+          ctx.shadowColor = "rgba(0,0,0,0.14)";
           ctx.shadowBlur = 10;
           ctx.shadowOffsetY = 4;
         }
@@ -641,7 +824,8 @@
         ctx.shadowColor = "transparent";
         if (el.strokeWidth) ctx.stroke();
         if (el.text) {
-          this._drawWrappedText(ctx, el.text, el.x + 12, el.y + 14, el.w - 24, "#172b4d", el.type === "sticky" ? "left" : "center", el.h);
+          const txtColor = el.fill && el.fill !== "transparent" ? "#172b4d" : stroke;
+          this._drawWrappedText(ctx, el.text, el.x + 12, el.y + 14, el.w - 24, txtColor, el.type === "sticky" ? "left" : "center", el.h);
         }
       } else if (el.type === "ellipse") {
         ctx.beginPath();
@@ -652,7 +836,8 @@
         }
         ctx.stroke();
         if (el.text) {
-          this._drawWrappedText(ctx, el.text, el.x + 14, el.y + 14, el.w - 28, "#172b4d", "center", el.h);
+          const txtColor = el.fill && el.fill !== "transparent" ? "#172b4d" : stroke;
+          this._drawWrappedText(ctx, el.text, el.x + 14, el.y + 14, el.w - 28, txtColor, "center", el.h);
         }
       } else if (el.type === "line" || el.type === "arrow") {
         ctx.beginPath();
@@ -677,18 +862,19 @@
         }
         ctx.stroke();
       } else if (el.type === "text") {
-        this._drawWrappedText(ctx, el.text || "", el.x, el.y + 4, el.w || 260, stroke, "left", 0);
+        const txtColor = isDark && stroke === "#172b4d" ? "#e6edf3" : stroke;
+        this._drawWrappedText(ctx, el.text || "", el.x, el.y + 4, el.w || 260, txtColor, "left", 0);
       } else if (el.type === "image" && el.src) {
         let img = this.imageCache.get(el.src);
         if (!img) {
           img = new Image();
-          img.onload = () => this.render();
+          img.onload = () => this.scheduleRender();
           img.src = el.src;
           this.imageCache.set(el.src, img);
         }
         if (img.complete && img.naturalWidth) {
           ctx.drawImage(img, el.x, el.y, el.w, el.h);
-          ctx.strokeStyle = "rgba(0,0,0,0.1)";
+          ctx.strokeStyle = "rgba(0,0,0,0.12)";
           ctx.lineWidth = 1;
           ctx.strokeRect(el.x, el.y, el.w, el.h);
         }
@@ -700,20 +886,23 @@
     _drawSelection(ctx, el) {
       const b = this._bounds(el);
       ctx.save();
-      ctx.strokeStyle = "#1a73e8";
+      ctx.strokeStyle = "#0c66e4";
       ctx.lineWidth = 1.5 / this.viewport.zoom;
-      ctx.setLineDash([5 / this.viewport.zoom, 4 / this.viewport.zoom]);
-      ctx.strokeRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8);
-      ctx.setLineDash([]);
-
-      if (el.type !== "pen") {
-        const hx = el.type === "arrow" || el.type === "line" ? el.x2 : b.x + b.w;
-        const hy = el.type === "arrow" || el.type === "line" ? el.y2 : b.y + b.h;
-        const sz = 8 / this.viewport.zoom;
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(hx - sz / 2, hy - sz / 2, sz, sz);
-        ctx.strokeRect(hx - sz / 2, hy - sz / 2, sz, sz);
+      if (el.type !== "arrow" && el.type !== "line") {
+        ctx.setLineDash([5 / this.viewport.zoom, 4 / this.viewport.zoom]);
+        ctx.strokeRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8);
+        ctx.setLineDash([]);
       }
+
+      const handles = this._getHandles(el);
+      const sz = 8 / this.viewport.zoom;
+      ctx.fillStyle = "#ffffff";
+      handles.forEach((h) => {
+        ctx.beginPath();
+        ctx.rect(h.x - sz / 2, h.y - sz / 2, sz, sz);
+        ctx.fill();
+        ctx.stroke();
+      });
       ctx.restore();
     }
 
@@ -729,7 +918,7 @@
 
     _drawWrappedText(ctx, text, x, y, maxW, color, align, boxH) {
       ctx.fillStyle = color;
-      ctx.font = '500 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.font = '500 14px "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       ctx.textBaseline = "top";
       const lines = [];
       String(text).split("\n").forEach((para) => {

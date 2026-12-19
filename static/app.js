@@ -244,8 +244,9 @@
     if (viewName === "notes") {
       await loadGeneralNotes();
     } else if (viewName === "whiteboard") {
+      if (whiteboard) whiteboard.resize();
       await loadBoards();
-      setTimeout(() => whiteboard && whiteboard.resize(), 30);
+      requestAnimationFrame(() => whiteboard && whiteboard.resize());
     }
   }
 
@@ -582,7 +583,6 @@
         prioDot = `<span class="prio-indicator medium" title="Öncelik: ${escapeHtml(task.priority)}"></span>`;
       }
 
-      const footLeft = task.sprint || "";
       const counts = [];
       if ((task.updates || []).length) counts.push(`${task.updates.length} günc.`);
       if ((task.images || []).length) counts.push(`${task.images.length} medya`);
@@ -598,9 +598,9 @@
         </div>
         <div class="card-title">${escapeHtml(task.summary || "Başlıksız görev")}</div>
         ${
-          footLeft || footRight
+          footRight
             ? `<div class="card-foot">
-                 <span class="card-foot-left">${escapeHtml(footLeft)}</span>
+                 <span class="card-foot-left"></span>
                  <span class="card-foot-right">${escapeHtml(footRight)}</span>
                </div>`
             : ""
@@ -1428,7 +1428,11 @@
       renderGeneralNotesList();
       renderGeneralNoteDetail();
     } catch (err) {
-      showToast(err.message, "err");
+      if (err.status === 404) {
+        showToast("Sunucu eski sürümde çalışıyor. Lütfen ./start.sh veya Baslat.command ile yeniden başlatın.", "err", 6500);
+      } else {
+        showToast(err.message, "err");
+      }
     }
   }
 
@@ -1552,7 +1556,11 @@
         renderBoardsList();
       }
     } catch (err) {
-      showToast(err.message, "err");
+      if (err.status === 404) {
+        showToast("Sunucu eski sürümde çalışıyor. Lütfen ./start.sh veya Baslat.command ile yeniden başlatın.", "err", 6500);
+      } else {
+        showToast(err.message, "err");
+      }
     }
   }
 
@@ -1612,15 +1620,22 @@
   }
 
   function initWhiteboardUI() {
+    const syncToolButtons = (activeTool) => {
+      document.querySelectorAll(".wb-tool[data-tool]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.tool === activeTool);
+      });
+    };
+
     whiteboard = new Whiteboard({
       container: $("wbCanvasWrap"),
       canvas: $("wbCanvas"),
       onChange: (data) => queueBoardSave(data),
       onRequestImage: () => $("wbImageInput").click(),
+      onToolChange: syncToolButtons,
+      onZoomChange: (z) => {
+        $("wbZoomLabel").textContent = `${Math.round(z * 100)}%`;
+      },
     });
-    whiteboard.onZoomChange = (z) => {
-      $("wbZoomLabel").textContent = `${Math.round(z * 100)}%`;
-    };
 
     // Swatches
     const strokeBox = $("wbStrokeSwatches");
@@ -1651,11 +1666,7 @@
 
     document.querySelectorAll(".wb-tool[data-tool]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const tool = btn.dataset.tool;
-        whiteboard.setTool(tool);
-        if (tool !== "image") {
-          document.querySelectorAll(".wb-tool").forEach((b) => b.classList.toggle("active", b === btn));
-        }
+        whiteboard.setTool(btn.dataset.tool);
       });
     });
 
@@ -1860,76 +1871,69 @@
     openModal("modalSettings");
   }
 
-  // ---------- Splitters ----------
+  // ---------- Unified Optimized Splitters (Single window mousemove/mouseup) ----------
   function initSplitters() {
     const splitter = $("splitter");
     const leftPane = $("leftPane");
-    let dragLeft = false;
+    const descSplitter = $("descSplitter");
+    const paneDesc = $("paneDesc");
+    const colSplitter = $("detailColSplitter");
+    const sideCol = $("sideCol");
+
+    let activeDrag = null; // "left" | "desc" | "col" | null
+
     splitter.addEventListener("mousedown", (e) => {
       e.preventDefault();
-      dragLeft = true;
+      activeDrag = "left";
       splitter.classList.add("resizing");
       document.body.style.cursor = "col-resize";
     });
-    window.addEventListener("mousemove", (e) => {
-      if (!dragLeft) return;
-      const railLeft = leftPane.getBoundingClientRect().left;
-      const w = Math.max(240, Math.min(Math.round(window.innerWidth * 0.55), Math.round(e.clientX - railLeft)));
-      leftPane.style.width = `${w}px`;
-    });
-    window.addEventListener("mouseup", () => {
-      if (!dragLeft) return;
-      dragLeft = false;
-      splitter.classList.remove("resizing");
-      document.body.style.cursor = "";
-      saveUiPref({ left_pane_width: Math.round(leftPane.getBoundingClientRect().width) });
-    });
-
-    const descSplitter = $("descSplitter");
-    const paneDesc = $("paneDesc");
-    let dragDesc = false;
     descSplitter.addEventListener("mousedown", (e) => {
       e.preventDefault();
-      dragDesc = true;
+      activeDrag = "desc";
       descSplitter.classList.add("resizing");
       document.body.style.cursor = "row-resize";
     });
-    window.addEventListener("mousemove", (e) => {
-      if (!dragDesc) return;
-      const top = $("primaryCol").getBoundingClientRect().top;
-      const maxH = Math.round($("primaryCol").getBoundingClientRect().height * 0.55);
-      paneDesc.style.height = `${Math.max(76, Math.min(maxH, Math.round(e.clientY - top)))}px`;
-    });
-    window.addEventListener("mouseup", () => {
-      if (!dragDesc) return;
-      dragDesc = false;
-      descSplitter.classList.remove("resizing");
-      document.body.style.cursor = "";
-      state.descUnfolded = false;
-      requestAnimationFrame(updateFadeMasks);
-    });
-
-    const colSplitter = $("detailColSplitter");
-    const sideCol = $("sideCol");
-    let dragCol = false;
     colSplitter.addEventListener("mousedown", (e) => {
       e.preventDefault();
-      dragCol = true;
+      activeDrag = "col";
       colSplitter.classList.add("resizing");
       document.body.style.cursor = "col-resize";
     });
+
     window.addEventListener("mousemove", (e) => {
-      if (!dragCol) return;
-      const gridRect = $("detailGrid").getBoundingClientRect();
-      const nextW = Math.max(210, Math.min(Math.round(gridRect.width * 0.48), Math.round(gridRect.right - e.clientX)));
-      sideCol.style.width = `${nextW}px`;
+      if (!activeDrag) return;
+      if (activeDrag === "left") {
+        const railLeft = leftPane.getBoundingClientRect().left;
+        const w = Math.max(240, Math.min(Math.round(window.innerWidth * 0.55), Math.round(e.clientX - railLeft)));
+        leftPane.style.width = `${w}px`;
+      } else if (activeDrag === "desc") {
+        const top = $("primaryCol").getBoundingClientRect().top;
+        const maxH = Math.round($("primaryCol").getBoundingClientRect().height * 0.55);
+        paneDesc.style.height = `${Math.max(84, Math.min(maxH, Math.round(e.clientY - top)))}px`;
+      } else if (activeDrag === "col") {
+        const gridRect = $("detailGrid").getBoundingClientRect();
+        const nextW = Math.max(240, Math.min(Math.round(gridRect.width * 0.48), Math.round(gridRect.right - e.clientX)));
+        sideCol.style.width = `${nextW}px`;
+      }
     });
+
     window.addEventListener("mouseup", () => {
-      if (!dragCol) return;
-      dragCol = false;
-      colSplitter.classList.remove("resizing");
+      if (!activeDrag) return;
+      const done = activeDrag;
+      activeDrag = null;
       document.body.style.cursor = "";
-      saveUiPref({ side_col_width: Math.round(sideCol.getBoundingClientRect().width) });
+      if (done === "left") {
+        splitter.classList.remove("resizing");
+        saveUiPref({ left_pane_width: Math.round(leftPane.getBoundingClientRect().width) });
+      } else if (done === "desc") {
+        descSplitter.classList.remove("resizing");
+        state.descUnfolded = false;
+        requestAnimationFrame(updateFadeMasks);
+      } else if (done === "col") {
+        colSplitter.classList.remove("resizing");
+        saveUiPref({ side_col_width: Math.round(sideCol.getBoundingClientRect().width) });
+      }
     });
   }
 
@@ -2055,6 +2059,7 @@
     });
     $("filterPopover").addEventListener("click", (e) => e.stopPropagation());
 
+    let searchDebounce = null;
     [
       ["filterSearch", "search"], ["filterStatus", "status"], ["filterPriority", "priority"],
       ["filterAssignee", "assignee"], ["filterSprint", "sprint"], ["filterLabel", "label"],
@@ -2067,8 +2072,16 @@
         state.filters.priority_high = false;
         state.activeNavFilterId = "";
         state.activeNavFilterLabel = "Özel filtre";
-        renderSidebarFilters();
-        renderCardList();
+        if (key === "search") {
+          clearTimeout(searchDebounce);
+          searchDebounce = setTimeout(() => {
+            renderSidebarFilters();
+            renderCardList();
+          }, 90);
+        } else {
+          renderSidebarFilters();
+          renderCardList();
+        }
       });
     });
 
@@ -2205,7 +2218,11 @@
       state.linksUnfolded = !state.linksUnfolded;
       updateFadeMasks();
     });
-    window.addEventListener("resize", () => requestAnimationFrame(updateFadeMasks));
+    let resizeTimer = null;
+    window.addEventListener("resize", () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => requestAnimationFrame(updateFadeMasks), 80);
+    });
 
     // Notes / Medyalar Tab inside Task Notes Pane
     ["btnTabTaskNotes", "btnTabTaskMedia"].forEach((id) => {
@@ -2322,8 +2339,9 @@
     $("btnPinGeneralNote").addEventListener("click", () => {
       const n = selectedGeneralNote();
       if (!n) return;
-      queueGeneralNoteSave({ pinned: !n.pinned }, true);
-      $("btnPinGeneralNote").textContent = !n.pinned ? "Sabitle" : "Sabiti kaldır";
+      const nextPinned = !n.pinned;
+      queueGeneralNoteSave({ pinned: nextPinned }, true);
+      $("btnPinGeneralNote").textContent = nextPinned ? "Sabiti kaldır" : "Sabitle";
       renderGeneralNotesList();
     });
     $("btnDeleteGeneralNote").addEventListener("click", async () => {

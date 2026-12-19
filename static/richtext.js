@@ -231,6 +231,10 @@
         this._emitChange();
       });
 
+      ed.addEventListener("scroll", () => {
+        if (this.selectedFigure) this.hideImageBar();
+      });
+
       ed.addEventListener("keyup", () => this._saveSelection());
       ed.addEventListener("mouseup", () => this._saveSelection());
 

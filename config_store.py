@@ -53,18 +53,28 @@ def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any
     return result
 
 
+_CONFIG_CACHE: Dict[str, Any] = {"mtime": -1.0, "data": None}
+
+
 def load_config() -> Dict[str, Any]:
     if not CONFIG_PATH.exists():
         cfg = json.loads(json.dumps(DEFAULT_CONFIG))
         save_config(cfg)
         return cfg
     try:
+        mtime = CONFIG_PATH.stat().st_mtime
+        if _CONFIG_CACHE["data"] is not None and _CONFIG_CACHE["mtime"] == mtime:
+            return json.loads(json.dumps(_CONFIG_CACHE["data"]))
         raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             raw = {}
     except Exception:
+        mtime = -1.0
         raw = {}
-    return _deep_merge(DEFAULT_CONFIG, raw)
+    merged = _deep_merge(DEFAULT_CONFIG, raw)
+    _CONFIG_CACHE["mtime"] = mtime
+    _CONFIG_CACHE["data"] = json.loads(json.dumps(merged))
+    return merged
 
 
 def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -75,8 +85,10 @@ def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     )
     try:
         os.chmod(CONFIG_PATH, 0o600)
+        _CONFIG_CACHE["mtime"] = CONFIG_PATH.stat().st_mtime
     except OSError:
-        pass
+        _CONFIG_CACHE["mtime"] = -1.0
+    _CONFIG_CACHE["data"] = json.loads(json.dumps(merged))
     return merged
 
 
