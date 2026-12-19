@@ -1,0 +1,107 @@
+"""Configuration store for JiraNote local web app."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any, Dict
+
+APP_DIR = Path(__file__).resolve().parent
+CONFIG_PATH = APP_DIR / "config.json"
+DEFAULT_VAULT_DIR = APP_DIR / "vault"
+
+DEFAULT_STATUSES = [
+    {"name": "To Do", "category": "new"},
+    {"name": "In Progress", "category": "indeterminate"},
+    {"name": "In Review", "category": "indeterminate"},
+    {"name": "Blocked", "category": "indeterminate"},
+    {"name": "Done", "category": "done"},
+]
+
+DEFAULT_CONFIG: Dict[str, Any] = {
+    "vault_dir": str(DEFAULT_VAULT_DIR),
+    "demo_initialized": False,
+    "saved_filters": [],
+    "statuses": DEFAULT_STATUSES,
+    "jira": {
+        "deployment_type": "datacenter",  # "cloud" | "datacenter"
+        "base_url": "",
+        "auth_type": "bearer",  # "bearer" | "basic_email_token" | "basic_user_pass"
+        "email_or_username": "",
+        "api_token": "",
+        "jql": "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC",
+        "max_results": 50,
+        "verify_ssl": True,
+    },
+    "ui": {
+        "theme": "light",
+        "left_pane_width": 320,
+        "card_layout": "list",  # "list" | "grid"
+        "side_col_width": 270,
+    },
+}
+
+
+def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+    result = dict(base)
+    for k, v in override.items():
+        if isinstance(v, dict) and isinstance(result.get(k), dict):
+            result[k] = _deep_merge(result[k], v)
+        else:
+            result[k] = v
+    return result
+
+
+def load_config() -> Dict[str, Any]:
+    if not CONFIG_PATH.exists():
+        cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+        save_config(cfg)
+        return cfg
+    try:
+        raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raw = {}
+    except Exception:
+        raw = {}
+    return _deep_merge(DEFAULT_CONFIG, raw)
+
+
+def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    merged = _deep_merge(DEFAULT_CONFIG, cfg)
+    CONFIG_PATH.write_text(
+        json.dumps(merged, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    try:
+        os.chmod(CONFIG_PATH, 0o600)
+    except OSError:
+        pass
+    return merged
+
+
+def get_vault_dir(cfg: Dict[str, Any] | None = None) -> Path:
+    config = cfg if cfg is not None else load_config()
+    raw_dir = (config.get("vault_dir") or str(DEFAULT_VAULT_DIR)).strip()
+    path = Path(raw_dir).expanduser()
+    if not path.is_absolute():
+        path = (APP_DIR / path).resolve()
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def mask_config_for_client(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Return config with token masked indicator while keeping editable UX smooth."""
+    safe = json.loads(json.dumps(cfg))
+    token = safe.get("jira", {}).get("api_token", "") or ""
+    safe["jira"]["has_token"] = bool(token)
+    if token:
+        if len(token) > 8:
+            safe["jira"]["api_token_masked"] = f"{token[:4]}••••{token[-4:]}"
+        else:
+            safe["jira"]["api_token_masked"] = "••••••••"
+    else:
+        safe["jira"]["api_token_masked"] = ""
+    # Do not expose raw secret in GET responses
+    safe["jira"]["api_token"] = ""
+    return safe
