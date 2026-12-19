@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -283,14 +283,7 @@
                 <div class="meta-drawer-grid">
                   <label class="pop-field">
                     <span>Durum</span>
-                    <input id="metaStatus" type="text" list="statusSuggestions" />
-                    <datalist id="statusSuggestions">
-                      <option value="To Do"></option>
-                      <option value="In Progress"></option>
-                      <option value="In Review"></option>
-                      <option value="Blocked"></option>
-                      <option value="Done"></option>
-                    </datalist>
+                    <select id="metaStatus"></select>
                   </label>
                   <label class="pop-field">
                     <span>Öncelik</span>
@@ -885,9 +878,9 @@
 
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/markdown.js"></script>
-  <script src="/static/richtext.js"></script>
-  <script src="/static/whiteboard.js"></script>
-  <script src="/static/app.js"></script>
+  <script src="/static/markdown.js?v=7"></script>
+  <script src="/static/richtext.js?v=7"></script>
+  <script src="/static/whiteboard.js?v=7"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

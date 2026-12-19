@@ -739,32 +739,22 @@
   function syncStatusInputs() {
     const list = state.statuses && state.statuses.length ? state.statuses : DEFAULT_STATUS_LIST;
 
-    // 1. New task status select
-    const newSel = $("newTaskStatus");
-    if (newSel) {
-      const prev = newSel.value;
-      newSel.innerHTML = "";
+    // 1. New task status select & Metadata drawer status select
+    ["newTaskStatus", "metaStatus"].forEach((selId) => {
+      const sel = $(selId);
+      if (!sel) return;
+      const prev = sel.value;
+      sel.innerHTML = "";
       list.forEach((st) => {
         const opt = document.createElement("option");
         opt.value = st.name;
         opt.textContent = st.name;
-        newSel.appendChild(opt);
+        sel.appendChild(opt);
       });
-      if ([...newSel.options].some((o) => o.value === prev)) newSel.value = prev;
-    }
+      if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+    });
 
-    // 2. Metadata drawer status datalist
-    const dl = $("statusSuggestions");
-    if (dl) {
-      dl.innerHTML = "";
-      list.forEach((st) => {
-        const opt = document.createElement("option");
-        opt.value = st.name;
-        dl.appendChild(opt);
-      });
-    }
-
-    // 3. Quick status dropdown on card header
+    // 2. Quick status dropdown on card header
     const qm = $("statusQuickMenu");
     if (qm) {
       qm.innerHTML = "";
@@ -778,6 +768,36 @@
         });
         qm.appendChild(btn);
       });
+    }
+  }
+
+  async function persistDraftStatuses(showConfirmToast = true) {
+    const cleaned = state.draftStatuses
+      .map((s) => ({ name: String(s.name || "").trim(), category: s.category || "new" }))
+      .filter((s) => s.name);
+    if (!cleaned.length) {
+      showToast("En az bir durum gerekli.", "err");
+      return false;
+    }
+    try {
+      const cfg = await api("/api/config", { method: "PUT", body: { statuses: cleaned } });
+      if (!Array.isArray(cfg.statuses)) {
+        showToast("Sunucu eski sürümde çalışıyor — lütfen ./start.sh veya Baslat.command ile yeniden başlatın.", "err", 7000);
+        return false;
+      }
+      state.config = cfg;
+      state.statuses = cfg.statuses;
+      state.draftStatuses = JSON.parse(JSON.stringify(state.statuses));
+      syncStatusInputs();
+      renderSettingsStatuses();
+      if (selectedTask()) {
+        $("metaStatus").value = ensureOption($("metaStatus"), selectedTask().status || "To Do");
+      }
+      if (showConfirmToast) showToast("Durum seçenekleri kaydedildi.");
+      return true;
+    } catch (err) {
+      showToast(err.message, "err");
+      return false;
     }
   }
 
@@ -805,9 +825,13 @@
       row.querySelector(".st-name-inp").addEventListener("input", (e) => {
         state.draftStatuses[idx].name = e.target.value;
       });
+      row.querySelector(".st-name-inp").addEventListener("change", () => {
+        persistDraftStatuses(false);
+      });
       row.querySelector(".st-cat-sel").addEventListener("change", (e) => {
         state.draftStatuses[idx].category = e.target.value;
         row.querySelector(".status-dot-sm").className = `status-dot-sm cat-${e.target.value}`;
+        persistDraftStatuses(false);
       });
       row.querySelectorAll("[data-move]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -817,6 +841,7 @@
           const [moved] = state.draftStatuses.splice(idx, 1);
           state.draftStatuses.splice(targetIdx, 0, moved);
           renderSettingsStatuses();
+          persistDraftStatuses(false);
         });
       });
       row.querySelector("[data-del]").addEventListener("click", () => {
@@ -826,6 +851,7 @@
         }
         state.draftStatuses.splice(idx, 1);
         renderSettingsStatuses();
+        persistDraftStatuses(false);
       });
       box.appendChild(row);
     });
@@ -859,7 +885,7 @@
     $("detailSummaryInput").value = task.summary || "";
     $("talepCollapsedPreview").textContent = task.summary || "Başlıksız talep";
     $("metaEditorDrawer").style.display = state.metaDrawerOpen ? "block" : "none";
-    $("metaStatus").value = task.status || "";
+    $("metaStatus").value = ensureOption($("metaStatus"), task.status || "To Do");
     $("metaPriority").value = ensureOption($("metaPriority"), task.priority || "Medium");
     $("metaIssueType").value = task.issue_type || "Task";
     $("metaAssignee").value = task.assignee || "";
@@ -2033,7 +2059,14 @@
 
   // ---------- Load Initial ----------
   async function loadAll(preserveSelection = true) {
-    const [cfg, taskData] = await Promise.all([api("/api/config"), api("/api/tasks")]);
+    const [health, cfg, taskData] = await Promise.all([
+      api("/api/health").catch(() => ({})),
+      api("/api/config"),
+      api("/api/tasks"),
+    ]);
+    if (!health || Number(health.api_version || 0) < 2) {
+      showToast("Sunucu eski sürümde çalışıyor — lütfen ./start.sh veya Baslat.command ile yeniden başlatın.", "err", 9000);
+    }
     state.config = cfg;
     state.savedFilters = cfg.saved_filters || [];
     state.statuses = (cfg.statuses && cfg.statuses.length) ? cfg.statuses : [...DEFAULT_STATUS_LIST];
@@ -2522,8 +2555,8 @@
     $("btnSaveJiraOnly").addEventListener("click", () => saveJiraSettings(false));
     $("btnSaveAndSync").addEventListener("click", () => saveJiraSettings(true));
 
-    // Statuses Tab in Settings
-    $("addStatusForm").addEventListener("submit", (e) => {
+    // Statuses Tab in Settings (auto-saves immediately on add/edit/move/delete/reset)
+    $("addStatusForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const name = $("newStatusName").value.trim();
       const category = $("newStatusCat").value;
@@ -2535,28 +2568,16 @@
       state.draftStatuses.push({ name, category });
       $("newStatusName").value = "";
       renderSettingsStatuses();
+      await persistDraftStatuses(true);
     });
-    $("btnResetStatuses").addEventListener("click", () => {
+    $("btnResetStatuses").addEventListener("click", async () => {
       state.draftStatuses = JSON.parse(JSON.stringify(DEFAULT_STATUS_LIST));
       renderSettingsStatuses();
+      await persistDraftStatuses(true);
     });
     $("btnSaveStatuses").addEventListener("click", async () => {
-      const cleaned = state.draftStatuses
-        .map((s) => ({ name: String(s.name || "").trim(), category: s.category || "new" }))
-        .filter((s) => s.name);
-      if (!cleaned.length) {
-        showToast("En az bir durum gerekli.", "err");
-        return;
-      }
-      try {
-        const cfg = await api("/api/config", { method: "PUT", body: { statuses: cleaned } });
-        state.config = cfg;
-        state.statuses = cfg.statuses || cleaned;
-        syncStatusInputs();
-        showToast("Durum seçenekleri kaydedildi.");
-      } catch (err) {
-        showToast(err.message, "err");
-      }
+      const ok = await persistDraftStatuses(true);
+      if (ok) closeModal("modalSettings");
     });
     $("btnPickVaultFolder").addEventListener("click", async () => {
       try {

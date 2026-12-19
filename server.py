@@ -243,7 +243,7 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", mime or "application/octet-stream")
         self.send_header("Content-Length", str(len(content)))
-        self.send_header("Cache-Control", "public, max-age=3600" if cache else "no-cache")
+        self.send_header("Cache-Control", "public, max-age=3600" if cache else "no-store, no-cache, must-revalidate, max-age=0")
         self.end_headers()
         self.wfile.write(content)
 
