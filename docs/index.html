@@ -1,0 +1,887 @@
+<!DOCTYPE html>
+<html lang="tr" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JiraNote</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" />
+  <link rel="stylesheet" href="./static/styles.css?v=10" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Single Clean Top Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btnToggleSidebar" class="icon-btn" title="Sol menüyü gizle / göster" aria-label="Menü">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M4 7h16M4 12h16M4 17h16"></path>
+          </svg>
+        </button>
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="4" width="7" height="16" rx="1.5"></rect>
+            <path d="M15 6h5M15 11h5M15 16h3"></path>
+          </svg>
+        </div>
+        <span class="brand-name">JiraNote</span>
+      </div>
+
+      <!-- Centered Google-style Search & Filter Pill (active on Kartlar view) -->
+      <div id="topbarSearchWrap" class="search-pill-wrap">
+        <div class="search-pill">
+          <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <circle cx="11" cy="11" r="7.5"></circle>
+            <path d="m20 20-3.8-3.8"></path>
+          </svg>
+          <input id="filterSearch" type="search" placeholder="Kartlarda ve notlarda ara" autocomplete="off" />
+          <button id="btnToggleFilters" class="pill-filter-btn" title="Filtrele ve sırala" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M3 6h18M6 12h12M10 18h4"></path>
+            </svg>
+            <span>Filtrele</span>
+            <span id="activeFilterDot" class="filter-dot" style="display:none"></span>
+          </button>
+        </div>
+
+        <!-- Filter Popover -->
+        <div id="filterPopover" class="popover-panel" style="display:none">
+          <div class="popover-grid">
+            <label class="pop-field">
+              <span>Durum</span>
+              <select id="filterStatus"><option value="">Tümü</option></select>
+            </label>
+            <label class="pop-field">
+              <span>Öncelik</span>
+              <select id="filterPriority"><option value="">Tümü</option></select>
+            </label>
+            <label class="pop-field">
+              <span>Atanan</span>
+              <select id="filterAssignee"><option value="">Tümü</option></select>
+            </label>
+            <label class="pop-field">
+              <span>Sprint</span>
+              <select id="filterSprint"><option value="">Tümü</option></select>
+            </label>
+            <label class="pop-field">
+              <span>Etiket</span>
+              <select id="filterLabel"><option value="">Tümü</option></select>
+            </label>
+            <label class="pop-field">
+              <span>Kaynak</span>
+              <select id="filterSource">
+                <option value="">Tümü</option>
+                <option value="jira">Jira</option>
+                <option value="local">Lokal</option>
+              </select>
+            </label>
+          </div>
+          <div class="popover-divider"></div>
+          <div class="popover-footer">
+            <label class="pop-sort">
+              <span>Sırala</span>
+              <select id="sortMode">
+                <option value="custom">Özel sıram (sürükle-bırak)</option>
+                <option value="priority">Öncelik</option>
+                <option value="updated">Son güncelleme</option>
+                <option value="key">Anahtar (A-Z)</option>
+              </select>
+            </label>
+            <div style="display:flex;gap:8px;align-items:center">
+              <button id="btnClearFilters" class="btn-link" style="display:none">Temizle</button>
+              <button id="btnSaveFilterFromPop" class="btn btn-tonal btn-sm">Filtreyi kaydet</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quiet Right Actions -->
+      <div class="topbar-actions">
+        <button id="btnNewTask" class="btn btn-tonal" title="Yeni kart oluştur">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M12 5v14M5 12h14"></path>
+          </svg>
+          <span>Yeni</span>
+        </button>
+
+        <button id="btnSyncJira" class="icon-btn" title="Jira'dan kartları senkronize et">
+          <svg class="icon-sync" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+            <path d="M3 3v5h5"></path>
+            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path>
+            <path d="M16 16h5v5"></path>
+          </svg>
+        </button>
+
+        <button id="btnSettings" class="icon-btn" title="Jira API ve Klasör Ayarları">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+
+        <button id="btnTheme" class="icon-btn" title="Tema değiştir" aria-label="Tema değiştir">
+          <svg id="iconSun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg id="iconMoon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" style="display:none">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- App Body: Left Navigation Sidebar + Active View -->
+    <div class="app-body">
+      <!-- Left Jira-style Navigation & Saved Filters Sidebar with Border Toggle Arrow -->
+      <div id="navSidebarWrap" class="nav-sidebar-wrap">
+        <nav id="navSidebar" class="nav-sidebar" aria-label="Ana menü ve filtreler">
+          <div class="nav-section">
+            <div class="nav-section-label">Çalışma Alanı</div>
+            <button class="nav-item active" data-view="cards">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+                <path d="M9 4v16"></path>
+              </svg>
+              <span>Kartlar</span>
+            </button>
+            <button class="nav-item" data-view="notes">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="8" y1="13" x2="16" y2="13"></line>
+                <line x1="8" y1="17" x2="13" y2="17"></line>
+              </svg>
+              <span>Genel Notlar</span>
+            </button>
+            <button class="nav-item" data-view="whiteboard">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+                <circle cx="9" cy="9" r="2"></circle>
+                <path d="m14 10 5 5M14 15l5-5"></path>
+              </svg>
+              <span>Whiteboard</span>
+            </button>
+          </div>
+
+          <div class="nav-divider"></div>
+
+          <!-- Favorite Filters -->
+          <div id="navFavFiltersSection" class="nav-section" style="display:none">
+            <div class="nav-section-label">Favori Filtreler</div>
+            <div id="navFavFiltersList" class="nav-list"></div>
+          </div>
+
+          <!-- Default Filters -->
+          <div class="nav-section">
+            <div class="nav-section-label">Varsayılan Filtreler</div>
+            <div id="navDefaultFiltersList" class="nav-list"></div>
+          </div>
+
+          <!-- Saved Filters -->
+          <div class="nav-section">
+            <div class="nav-section-head">
+              <span class="nav-section-label">Kayıtlı Filtreler</span>
+              <button id="btnOpenSaveFilter" class="nav-add-btn" title="Mevcut filtreyi kaydet">+</button>
+            </div>
+            <div id="navSavedFiltersList" class="nav-list"></div>
+          </div>
+        </nav>
+
+        <!-- Jira-style Sidebar Right Border Toggle Arrow -->
+        <button id="btnSidebarEdgeToggle" class="sidebar-edge-toggle" title="Sol menüyü kapat / aç" aria-label="Sol menüyü aç veya kapat">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m15 18-6-6 6-6"></path>
+          </svg>
+        </button>
+      </div>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 1: KARTLAR (Jira & Lokal Cards + Fit-to-Screen Right Space) -->
+      <!-- ================================================================ -->
+      <main id="viewCards" class="view-container workspace active">
+        <!-- Left Card List -->
+        <aside id="leftPane" class="left-pane">
+          <div class="rail-header">
+            <div id="activeFilterBanner" class="rail-title">Tüm kartlar</div>
+            <div class="rail-controls">
+              <span id="filterCount" class="rail-count">0</span>
+              <button id="btnLayoutToggle" class="icon-btn-sm" title="Tek sütun / ızgara görünümü">
+                <svg id="iconGrid" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+                  <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+                  <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+                  <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+                </svg>
+                <svg id="iconList" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" style="display:none">
+                  <path d="M4 6h16M4 12h16M4 18h16"></path>
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div id="activeFiltersRow" class="active-filters-row" style="display:none"></div>
+          <div id="cardList" class="card-list layout-list"></div>
+        </aside>
+
+        <div id="splitter" class="splitter" title="Genişletmek için sürükleyin"></div>
+
+        <!-- Right Fit-to-Screen Expandable Task Workspace -->
+        <section id="rightPane" class="right-pane">
+          <div id="dropOverlay" class="drop-overlay" style="display:none">
+            <div class="drop-overlay-inner">
+              <p>Görseli bırakın — kaydetmeden önce dosya adı sorulacak</p>
+            </div>
+          </div>
+
+          <div id="emptyDetail" class="empty-state">
+            <h2>Bir görev kartı seçin</h2>
+            <p>Sol taraftan bir kart seçtiğinizde talep içeriği, linkler, zengin metin notlarınız ve iş güncellemeleri tek ekranda açılır.</p>
+            <div class="empty-actions">
+              <button id="btnEmptyNew" class="btn btn-primary">Yeni kart oluştur</button>
+              <button id="btnEmptyJira" class="btn btn-ghost">Jira bağla</button>
+            </div>
+          </div>
+
+          <div id="taskDetail" class="detail-shell" style="display:none">
+            <!-- Fixed Jira-Typography Header -->
+            <div class="doc-header">
+              <div class="doc-top-meta">
+                <div class="doc-breadcrumb">
+                  <span id="detailKeyBadge" class="doc-key">PAY-241</span>
+                  <div class="status-picker-wrap">
+                    <button id="detailStatusPill" class="doc-status-pill" title="Durumu değiştir">In Progress ▾</button>
+                    <div id="statusQuickMenu" class="dropdown-menu status-quick-menu" style="display:none"></div>
+                  </div>
+                  <span id="detailMetaSummary" class="doc-meta-inline"></span>
+                  <span id="saveStateBadge" class="save-indicator"></span>
+                </div>
+                <div class="doc-actions">
+                  <a id="btnOpenJira" class="btn-quiet" href="#" target="_blank" rel="noopener" style="display:none">Jira'da aç ↗</a>
+                  <div class="menu-wrap">
+                    <button id="btnMoreMenu" class="icon-btn-sm" title="Seçenekler">
+                      <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor">
+                        <circle cx="5" cy="12" r="1.7"></circle>
+                        <circle cx="12" cy="12" r="1.7"></circle>
+                        <circle cx="19" cy="12" r="1.7"></circle>
+                      </svg>
+                    </button>
+                    <div id="moreMenu" class="dropdown-menu" style="display:none">
+                      <button id="menuEditMeta" class="menu-item">Kart bilgilerini düzenle</button>
+                      <button id="menuOpenFolder" class="menu-item">Klasörü Finder'da aç</button>
+                      <button id="menuReload" class="menu-item">Diskten (.md) yenile</button>
+                      <div class="menu-divider"></div>
+                      <button id="menuDeleteTask" class="menu-item danger">Kartı sil</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Inline Metadata Drawer -->
+              <div id="metaEditorDrawer" class="meta-drawer" style="display:none">
+                <div class="meta-drawer-grid">
+                  <label class="pop-field">
+                    <span>Durum</span>
+                    <select id="metaStatus"></select>
+                  </label>
+                  <label class="pop-field">
+                    <span>Öncelik</span>
+                    <select id="metaPriority">
+                      <option value="Highest">Highest</option>
+                      <option value="High">High</option>
+                      <option value="Medium">Medium</option>
+                      <option value="Low">Low</option>
+                      <option value="Lowest">Lowest</option>
+                    </select>
+                  </label>
+                  <label class="pop-field">
+                    <span>Tür</span>
+                    <input id="metaIssueType" type="text" list="typeSuggestions" />
+                    <datalist id="typeSuggestions">
+                      <option value="Task"></option>
+                      <option value="Story"></option>
+                      <option value="Bug"></option>
+                      <option value="Epic"></option>
+                    </datalist>
+                  </label>
+                  <label class="pop-field">
+                    <span>Atanan</span>
+                    <input id="metaAssignee" type="text" placeholder="—" />
+                  </label>
+                  <label class="pop-field">
+                    <span>İş sırası</span>
+                    <select id="metaPosition"></select>
+                  </label>
+                  <label class="pop-field">
+                    <span>Sprint</span>
+                    <input id="metaSprint" type="text" placeholder="—" />
+                  </label>
+                  <label class="pop-field">
+                    <span>Etiketler</span>
+                    <input id="metaLabels" type="text" placeholder="backend, acil" />
+                  </label>
+                </div>
+                <div class="meta-drawer-foot">
+                  <span id="detailMdPath" class="mono-path"></span>
+                  <button id="btnCloseMetaDrawer" class="btn-link">Kapat</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Fit-to-Screen Grid: Primary (Talep -> Linkler -> Notlar+Medyalar) | Narrow Side (İş Güncellemeleri) -->
+            <div id="detailGrid" class="detail-grid">
+              <div id="primaryCol" class="detail-col primary-col">
+                <!-- 1. Talep (Başlık + Talep İçeriği birlikte) -->
+                <section id="paneDesc" class="fit-pane pane-desc" data-pane="desc">
+                  <div class="pane-head">
+                    <button class="pane-toggle-title" data-collapse="desc" title="Aç / Kapat">
+                      <svg class="chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m6 9 6 6 6-6"></path></svg>
+                      <svg class="pane-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+                      <span class="pane-title-txt">Talep</span>
+                      <span id="talepCollapsedPreview" class="pane-collapsed-preview"></span>
+                    </button>
+                    <div class="pane-tools">
+                      <button id="btnToggleDescEdit" class="btn-quiet-xs">Düzenle</button>
+                      <button id="btnDescShowLess" class="pane-fold-pill" style="display:none">Daha az göster ⌃</button>
+                      <button class="pane-expand-btn" data-expand="desc" title="Tam alan genişlet / küçült">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
+                      </button>
+                    </div>
+                  </div>
+                  <div id="descBody" class="pane-body fade-wrap">
+                    <input id="detailSummaryInput" class="talep-title-input" type="text" placeholder="Talep başlığı..." />
+                    <div id="descPreview" class="markdown-body fade-content"></div>
+                    <textarea id="descEditor" class="pane-textarea" style="display:none" placeholder="Talep açıklaması..."></textarea>
+                    <div id="descFadeMask" class="text-fade-mask" style="display:none">
+                      <button type="button" id="btnDescReadMore" class="read-more-pill">Devamını gör ⌄</button>
+                    </div>
+                  </div>
+                </section>
+
+                <div id="descSplitter" class="h-splitter" title="Yüksekliği ayarla"></div>
+
+                <!-- 2. Linkler (Smart Google/Drive/Excel Link Chips) -->
+                <section id="paneLinks" class="fit-pane pane-links-inline" data-pane="links">
+                  <div class="pane-head">
+                    <button class="pane-toggle-title" data-collapse="links" title="Aç / Kapat">
+                      <svg class="chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m6 9 6 6 6-6"></path></svg>
+                      <svg class="pane-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                      <span class="pane-title-txt">Linkler</span>
+                      <span id="linksCountBadge" class="quiet-count"></span>
+                    </button>
+                    <div class="pane-tools">
+                      <button id="btnToggleLinkForm" class="btn-quiet-xs">+ Link ekle</button>
+                      <button id="btnLinksShowLess" class="pane-fold-pill" style="display:none">Daha az göster ⌃</button>
+                      <button class="pane-expand-btn" data-expand="links" title="Tam alan genişlet / küçült">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
+                      </button>
+                    </div>
+                  </div>
+                  <div id="linksBody" class="pane-body pane-links-body fade-wrap">
+                    <form id="linkForm" class="inline-link-form-row" style="display:none">
+                      <input id="linkUrl" class="composer-input" type="url" placeholder="Linki yapıştırın (Google Sheets, Drive, Excel, PR...)" required />
+                      <input id="linkTitle" class="composer-input" type="text" placeholder="İsim (otomatik önerilir)" required />
+                      <input id="linkNote" class="composer-input" type="text" placeholder="Kısa not (opsiyonel)" />
+                      <button type="submit" class="btn btn-primary btn-sm">Ekle</button>
+                    </form>
+                    <div id="linkResolveHint" class="link-resolve-hint" style="display:none"></div>
+                    <div id="linksList" class="links-chips-wrap"></div>
+                    <div id="linksFadeMask" class="text-fade-mask text-fade-sm" style="display:none">
+                      <button type="button" id="btnLinksReadMore" class="read-more-pill">Devamını gör ⌄</button>
+                    </div>
+                  </div>
+                </section>
+
+                <!-- 3. Notlar (WYSIWYG Rich Editor + Medyalar) -->
+                <section id="paneNotes" class="fit-pane pane-notes" data-pane="notes">
+                  <div class="pane-head">
+                    <button class="pane-toggle-title" data-collapse="notes" title="Aç / Kapat">
+                      <svg class="chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m6 9 6 6 6-6"></path></svg>
+                      <svg class="pane-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                      <span class="pane-title-txt">Notlar</span>
+                    </button>
+                    <div class="pane-tools">
+                      <div class="mode-switch" role="group" aria-label="Notlar ve Medyalar">
+                        <button id="btnTabTaskNotes" class="mode-btn active" data-notetab="editor">Notlar</button>
+                        <button id="btnTabTaskMedia" class="mode-btn" data-notetab="media">Medyalar <span id="imagesCountBadge"></span></button>
+                      </div>
+                      <button id="btnNotesShowLess" class="pane-fold-pill" style="display:none">Daha az göster ⌃</button>
+                      <button class="pane-expand-btn" data-expand="notes" title="Notları genişlet / küçült">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Rich Note Editor View -->
+                  <div id="taskNotesEditorWrap" class="rt-container fade-wrap">
+                    <div id="taskNotesToolbar"></div>
+                    <div id="taskNotesEditor" class="rt-scroll-body" data-placeholder="Not yazmaya başlayın... Görsel yapıştırmak için Cmd+V kullanabilirsiniz."></div>
+                    <div id="notesFadeMask" class="text-fade-mask" style="display:none">
+                      <button type="button" id="btnNotesReadMore" class="read-more-pill">Devamını gör ⌄</button>
+                    </div>
+                  </div>
+
+                  <!-- Medyalar View (Inside Notes Section) -->
+                  <div id="taskMediaWrap" class="pane-body media-tab-body" style="display:none">
+                    <div class="media-bar">
+                      <span class="media-hint">Görseller bu kartın <code>images/</code> klasöründe saklanır. Ekledikten sonra not içine yerleştirebilirsiniz.</span>
+                      <button id="btnPickImage" class="btn btn-tonal btn-sm">+ Görsel yükle</button>
+                    </div>
+                    <div id="imagesGrid" class="images-grid"></div>
+                    <div id="imagesEmptyHint" class="quiet-empty">Henüz medya yok. Yüklemek için butona tıklayın veya <code>Cmd+V</code> ile ekran görüntüsü yapıştırın.</div>
+                  </div>
+                  <input id="imageFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" hidden />
+                </section>
+              </div>
+
+              <div id="detailColSplitter" class="v-splitter" title="Genişliği ayarla"></div>
+
+              <!-- Compact Narrow Right Column: İş Güncellemeleri -->
+              <div id="sideCol" class="detail-col side-col">
+                <section id="paneUpdates" class="fit-pane pane-updates-col" data-pane="updates">
+                  <div class="pane-head">
+                    <button class="pane-toggle-title" data-collapse="updates" title="Aç / Kapat">
+                      <svg class="chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m6 9 6 6 6-6"></path></svg>
+                      <svg class="pane-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                      <span class="pane-title-txt">Güncellemeler</span>
+                      <span id="updatesCountBadge" class="quiet-count"></span>
+                    </button>
+                    <div class="pane-tools">
+                      <button id="btnToggleUpdatesFull" class="btn-quiet-xs" title="Tüm içerikleri aç / özet göster">Tümü</button>
+                      <button class="pane-expand-btn" data-expand="updates" title="Genişlet / Küçült">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="pane-body updates-pane-body">
+                    <form id="updateForm" class="update-composer-card">
+                      <input id="updateTitle" class="upd-title-input" type="text" placeholder="Güncelleme başlığı..." required />
+                      <textarea id="updateText" class="upd-text-input" rows="2" placeholder="Detay (opsiyonel)..."></textarea>
+                      <div class="upd-composer-foot">
+                        <select id="updateTag" class="composer-select" aria-label="Güncelleme türü">
+                          <option value="İlerleme">İlerleme</option>
+                          <option value="Blokaj">Blokaj</option>
+                          <option value="Karar">Karar</option>
+                          <option value="Test">Test</option>
+                          <option value="Tamamlandı">Tamamlandı</option>
+                        </select>
+                        <button type="submit" class="btn-inline-submit">Ekle</button>
+                      </div>
+                    </form>
+                    <div id="updatesList" class="timeline-list"></div>
+                  </div>
+                </section>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 2: GENEL NOTLAR (Standalone Rich Notes + Outline)           -->
+      <!-- ================================================================ -->
+      <main id="viewNotes" class="view-container notes-workspace-view" style="display:none">
+        <aside class="notes-rail">
+          <div class="rail-header">
+            <span class="rail-title">Genel Notlar</span>
+            <button id="btnNewGeneralNote" class="btn btn-tonal btn-sm">+ Yeni Not</button>
+          </div>
+          <div class="notes-rail-search">
+            <input id="generalNoteSearch" type="search" placeholder="Notlarda ara..." />
+          </div>
+          <div id="generalNotesList" class="general-notes-list"></div>
+          <div class="outline-box">
+            <div class="nav-section-label">İçindekiler (Başlıklar)</div>
+            <div id="generalNoteOutline" class="outline-list"></div>
+          </div>
+        </aside>
+
+        <section class="general-note-canvas">
+          <div id="emptyGeneralNote" class="empty-state" style="display:none">
+            <h2>Bir not seçin veya yeni not oluşturun</h2>
+            <p>Başlıklar, alt başlıklar, yazı tipleri ve metinle hizalanan görsellerle serbest notlarınızı tutun.</p>
+            <button id="btnEmptyNewGeneralNote" class="btn btn-primary">Yeni not oluştur</button>
+          </div>
+
+          <div id="generalNoteDetail" class="gn-shell">
+            <div class="gn-header">
+              <div class="gn-header-top">
+                <input id="gnCategoryInput" class="gn-cat-input" type="text" placeholder="Kategori (ör. Toplantı)" />
+                <span id="gnSaveState" class="save-indicator"></span>
+                <div style="flex:1"></div>
+                <button id="btnPinGeneralNote" class="btn-quiet-xs" title="Sabitle">Sabitle</button>
+                <button id="btnDeleteGeneralNote" class="btn-quiet-xs danger-txt">Sil</button>
+              </div>
+              <input id="gnTitleInput" class="gn-title-input" type="text" placeholder="Not başlığı..." />
+            </div>
+            <div id="gnToolbar"></div>
+            <div id="gnEditor" class="rt-scroll-body gn-editor-body" data-placeholder="Buraya yazmaya başlayın... Başlıklar, listeler, yazı tipleri ve hizalanabilir görseller ekleyebilirsiniz."></div>
+          </div>
+        </section>
+      </main>
+
+      <!-- ================================================================ -->
+      <!-- VIEW 3: WHITEBOARD (Excalidraw-inspired Infinite Freespace)      -->
+      <!-- ================================================================ -->
+      <main id="viewWhiteboard" class="view-container wb-workspace-view" style="display:none">
+        <aside class="wb-rail">
+          <div class="rail-header">
+            <span class="rail-title">Tahtalar</span>
+            <button id="btnNewBoard" class="btn btn-tonal btn-sm">+ Yeni</button>
+          </div>
+          <div id="boardsList" class="general-notes-list"></div>
+        </aside>
+
+        <section id="wbCanvasWrap" class="wb-canvas-wrap">
+          <!-- Floating Top Excalidraw-style Tool Palette -->
+          <div class="wb-floating-toolbar">
+            <input id="wbTitleInput" class="wb-title-input" type="text" placeholder="Tahta adı" />
+            <span class="rt-sep"></span>
+            <button class="wb-tool active" data-tool="select" title="Seç / Taşı (V)">Seç</button>
+            <button class="wb-tool" data-tool="pan" title="Kaydır (Boşluk + Sürükle)">Kaydır</button>
+            <button class="wb-tool" data-tool="rect" title="Dikdörtgen">Kutu</button>
+            <button class="wb-tool" data-tool="ellipse" title="Elips">Daire</button>
+            <button class="wb-tool" data-tool="arrow" title="Ok">Ok</button>
+            <button class="wb-tool" data-tool="line" title="Çizgi">Çizgi</button>
+            <button class="wb-tool" data-tool="pen" title="Serbest kalem">Kalem</button>
+            <button class="wb-tool" data-tool="text" title="Metin">Metin</button>
+            <button class="wb-tool" data-tool="sticky" title="Yapışkan not">Not</button>
+            <button class="wb-tool" data-tool="image" title="Görsel ekle">Görsel</button>
+          </div>
+
+          <!-- Floating Bottom Style & Zoom Bar -->
+          <div class="wb-floating-bottom">
+            <div class="wb-swatches" id="wbStrokeSwatches" title="Çizgi rengi"></div>
+            <span class="rt-sep"></span>
+            <div class="wb-swatches" id="wbFillSwatches" title="Dolgu rengi"></div>
+            <span class="rt-sep"></span>
+            <button id="btnWbUndo" class="wb-mini-btn" title="Geri al (Cmd+Z)">Geri al</button>
+            <button id="btnWbRedo" class="wb-mini-btn" title="İleri al">İleri al</button>
+            <button id="btnWbDelete" class="wb-mini-btn" title="Seçili öğeyi sil">Sil</button>
+            <span class="rt-sep"></span>
+            <button id="btnWbZoomOut" class="wb-mini-btn">−</button>
+            <button id="btnWbZoomReset" class="wb-mini-btn"><span id="wbZoomLabel">100%</span></button>
+            <button id="btnWbZoomIn" class="wb-mini-btn">+</button>
+            <span class="rt-sep"></span>
+            <button id="btnWbExport" class="wb-mini-btn">PNG İndir</button>
+            <button id="btnWbDeleteBoard" class="wb-mini-btn danger-txt">Tahtayı sil</button>
+          </div>
+
+          <canvas id="wbCanvas"></canvas>
+          <input id="wbImageInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" hidden />
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL: Save Filter -->
+  <div id="modalSaveFilter" class="modal-backdrop" style="display:none">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3>Filtreyi kaydet</h3>
+        <button class="icon-btn-sm" data-close="modalSaveFilter">✕</button>
+      </div>
+      <form id="saveFilterForm" class="modal-body">
+        <div class="form-group">
+          <label for="saveFilterName">Filtre adı</label>
+          <input id="saveFilterName" type="text" required placeholder="ör. Sprint 24 Acil Buglar" autocomplete="off" />
+        </div>
+        <div class="form-group">
+          <label for="saveFilterJql">Özel Jira JQL (opsiyonel)</label>
+          <input id="saveFilterJql" type="text" placeholder="Boş bırakırsanız mevcut ekrandaki filtre kaydedilir" />
+        </div>
+        <label class="checkbox-row">
+          <input id="saveFilterFavorite" type="checkbox" checked />
+          <span>Favori filtrelere ekle (★)</span>
+        </label>
+        <div id="saveFilterSummary" class="field-help" style="margin-top:10px"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="modalSaveFilter">İptal</button>
+          <button type="submit" class="btn btn-primary">Kaydet</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: Image Naming (Mandatory for Task, General Notes, and Whiteboard) -->
+  <div id="modalImageName" class="modal-backdrop" style="display:none">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3>Görseli isimlendir</h3>
+        <button class="icon-btn-sm" data-close="modalImageName">✕</button>
+      </div>
+      <form id="imageUploadForm" class="modal-body">
+        <div class="upload-preview-box">
+          <img id="uploadPreviewImg" alt="Yüklenecek görsel" />
+          <div id="uploadPreviewMeta" class="upload-preview-meta"></div>
+        </div>
+        <div class="form-group">
+          <label for="uploadImageName">Dosya adı</label>
+          <input id="uploadImageName" type="text" required placeholder="ör. hata-ekrani veya mimari-sema" autocomplete="off" />
+          <div class="field-help">Kaydedilecek yol: <code id="uploadPathPreview">images/gorsel.png</code></div>
+        </div>
+        <div class="form-group">
+          <label for="uploadImageCaption">Açıklama (opsiyonel)</label>
+          <input id="uploadImageCaption" type="text" placeholder="Kısa açıklama" />
+        </div>
+        <label id="uploadAppendRow" class="checkbox-row">
+          <input id="uploadAppendNotes" type="checkbox" checked />
+          <span>Not içine de yerleştir</span>
+        </label>
+        <div id="uploadConflictBox" class="alert-warning" style="display:none">
+          <span id="uploadConflictMsg"></span>
+          <label class="checkbox-row" style="margin-top:6px">
+            <input id="uploadOverwrite" type="checkbox" />
+            <span>Mevcut dosyanın üzerine yaz</span>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="modalImageName">İptal</button>
+          <button type="submit" id="btnConfirmUpload" class="btn btn-primary">Kaydet</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: Rename Image -->
+  <div id="modalImageRename" class="modal-backdrop" style="display:none">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3>Görseli yeniden adlandır</h3>
+        <button class="icon-btn-sm" data-close="modalImageRename">✕</button>
+      </div>
+      <form id="imageRenameForm" class="modal-body">
+        <input type="hidden" id="renameOldFilename" />
+        <div class="form-group">
+          <label for="renameNewName">Yeni dosya adı</label>
+          <input id="renameNewName" type="text" required autocomplete="off" />
+          <div class="field-help">Notlardaki bağlantı da otomatik güncellenir.</div>
+        </div>
+        <div class="form-group">
+          <label for="renameNewCaption">Açıklama</label>
+          <input id="renameNewCaption" type="text" />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="modalImageRename">İptal</button>
+          <button type="submit" class="btn btn-primary">Güncelle</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: New Local Task -->
+  <div id="modalNewTask" class="modal-backdrop" style="display:none">
+    <div class="modal-card modal-md">
+      <div class="modal-header">
+        <h3>Yeni kart</h3>
+        <button class="icon-btn-sm" data-close="modalNewTask">✕</button>
+      </div>
+      <form id="newTaskForm" class="modal-body">
+        <div class="form-group">
+          <label for="newTaskSummary">Başlık</label>
+          <input id="newTaskSummary" type="text" required placeholder="Görevin kısa başlığı" />
+        </div>
+        <div class="form-row-3">
+          <div class="form-group">
+            <label for="newTaskKey">Anahtar (opsiyonel)</label>
+            <input id="newTaskKey" type="text" placeholder="Otomatik LOCAL-N" />
+          </div>
+          <div class="form-group">
+            <label for="newTaskStatus">Durum</label>
+            <select id="newTaskStatus">
+              <option value="To Do">To Do</option>
+              <option value="In Progress">In Progress</option>
+              <option value="In Review">In Review</option>
+              <option value="Done">Done</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="newTaskPriority">Öncelik</label>
+            <select id="newTaskPriority">
+              <option value="High">High</option>
+              <option value="Medium" selected>Medium</option>
+              <option value="Low">Low</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="newTaskPosition">İş sırası</label>
+            <select id="newTaskPosition">
+              <option value="top">1. sıra (En üst)</option>
+              <option value="bottom">En sona ekle</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="newTaskSprint">Sprint / Grup</label>
+            <input id="newTaskSprint" type="text" placeholder="ör. Kişisel" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="newTaskLabels">Etiketler</label>
+          <input id="newTaskLabels" type="text" placeholder="virgülle ayırın" />
+        </div>
+        <div class="form-group">
+          <label for="newTaskDesc">Açıklama</label>
+          <textarea id="newTaskDesc" rows="3" placeholder="Talep veya görev açıklaması..."></textarea>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="modalNewTask">İptal</button>
+          <button type="submit" class="btn btn-primary">Oluştur</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: Settings -->
+  <div id="modalSettings" class="modal-backdrop" style="display:none">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h3>Ayarlar</h3>
+        <button class="icon-btn-sm" data-close="modalSettings">✕</button>
+      </div>
+      <div class="modal-tabs">
+        <button class="tab-btn active" data-tab="tabJira">Jira API</button>
+        <button class="tab-btn" data-tab="tabStatuses">Durumlar</button>
+        <button class="tab-btn" data-tab="tabStorage">Klasör &amp; Markdown</button>
+      </div>
+      <div class="modal-body">
+        <div id="tabJira" class="tab-panel active">
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="cfgDeployment">Jira ortamı</label>
+              <select id="cfgDeployment">
+                <option value="datacenter">Jira Server / Data Center (API v2)</option>
+                <option value="cloud">Jira Cloud (API v3)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="cfgAuthType">Kimlik doğrulama</label>
+              <select id="cfgAuthType">
+                <option value="bearer">Bearer Token (PAT)</option>
+                <option value="basic_email_token">E-posta + API Token (Basic)</option>
+                <option value="basic_user_pass">Kullanıcı adı + Şifre (Basic)</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="cfgBaseUrl">Jira URL</label>
+            <input id="cfgBaseUrl" type="url" placeholder="https://jira.sirketiniz.com" />
+          </div>
+          <div class="form-row-2">
+            <div class="form-group" id="cfgUserGroup">
+              <label for="cfgEmailUser">E-posta veya kullanıcı adı</label>
+              <input id="cfgEmailUser" type="text" placeholder="Bearer token için boş bırakabilirsiniz" />
+            </div>
+            <div class="form-group">
+              <label for="cfgApiToken">Bearer Token / API Key <span id="tokenStatusTag" class="quiet-tag"></span></label>
+              <div class="input-with-btn">
+                <input id="cfgApiToken" type="password" placeholder="Token yapıştırın" autocomplete="new-password" />
+                <button type="button" id="btnClearToken" class="btn btn-ghost btn-sm" style="display:none">Temizle</button>
+              </div>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="cfgJql">Varsayılan JQL filtresi</label>
+            <textarea id="cfgJql" rows="2" placeholder="assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC"></textarea>
+            <div class="jql-presets">
+              <button type="button" class="chip-btn" data-jql="assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC">Bana atananlar</button>
+              <button type="button" class="chip-btn" data-jql="assignee = currentUser() AND sprint in openSprints() ORDER BY priority DESC">Aktif sprint</button>
+              <button type="button" class="chip-btn" data-jql="(assignee = currentUser() OR reporter = currentUser()) AND updated >= -14d ORDER BY updated DESC">Son 14 gün</button>
+            </div>
+          </div>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="cfgMaxResults">Maksimum kart</label>
+              <input id="cfgMaxResults" type="number" min="1" max="200" value="50" />
+            </div>
+            <div class="form-group" style="display:flex;align-items:flex-end;padding-bottom:6px">
+              <label class="checkbox-row">
+                <input id="cfgVerifySsl" type="checkbox" checked />
+                <span>SSL sertifikasını doğrula</span>
+              </label>
+            </div>
+          </div>
+          <div id="jiraTestResult" class="status-banner" style="display:none"></div>
+          <div class="modal-footer">
+            <button type="button" id="btnTestJira" class="btn btn-ghost">Test et</button>
+            <div style="flex:1"></div>
+            <button type="button" id="btnSaveJiraOnly" class="btn btn-ghost">Kaydet</button>
+            <button type="button" id="btnSaveAndSync" class="btn btn-primary">Kaydet ve çek</button>
+          </div>
+        </div>
+
+        <div id="tabStatuses" class="tab-panel">
+          <div class="field-help" style="margin-bottom:12px">
+            Kartlarda kullanılacak durum seçeneklerini (To Do, In Progress, Done, UAT vb.) ve Jira renk kategorilerini buradan yönetebilirsiniz.
+          </div>
+
+          <form id="addStatusForm" class="status-add-row">
+            <input id="newStatusName" type="text" required placeholder="Yeni durum adı (ör. QA Bekliyor)" autocomplete="off" />
+            <select id="newStatusCat">
+              <option value="new">Yapılacak (Gri)</option>
+              <option value="indeterminate" selected>Devam Ediyor (Mavi)</option>
+              <option value="done">Tamamlandı (Yeşil)</option>
+            </select>
+            <button type="submit" class="btn btn-tonal btn-sm">+ Ekle</button>
+          </form>
+
+          <div id="cfgStatusesList" class="statuses-manage-list"></div>
+
+          <div class="modal-footer">
+            <button type="button" id="btnResetStatuses" class="btn btn-ghost">Varsayılanlara dön</button>
+            <div style="flex:1"></div>
+            <button type="button" id="btnSaveStatuses" class="btn btn-primary">Durumları kaydet</button>
+          </div>
+        </div>
+
+        <div id="tabStorage" class="tab-panel">
+          <div class="form-group">
+            <label for="cfgVaultDir">Notlar klasörü (Vault)</label>
+            <div class="input-with-btn">
+              <input id="cfgVaultDir" type="text" placeholder="/Users/.../Notlar" />
+              <button type="button" id="btnPickVaultFolder" class="btn btn-ghost btn-sm">Seç</button>
+            </div>
+            <div class="field-help">Kartlar <code>&lt;KEY&gt;/&lt;KEY&gt;.md</code>, genel notlar <code>_notes/</code>, tahtalar <code>_boards/</code> altında saklanır.</div>
+          </div>
+          <div class="demo-row">
+            <div>
+              <strong>Örnek kartlar</strong>
+              <p>Başlangıç için eklenen demo kartları yönetin.</p>
+            </div>
+            <div style="display:flex;gap:6px">
+              <button type="button" id="btnSeedDemo" class="btn btn-ghost btn-sm">Demo ekle</button>
+              <button type="button" id="btnClearDemo" class="btn btn-danger-text btn-sm">Demoları temizle</button>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" id="btnOpenVaultInFinder" class="btn btn-ghost">Finder'da aç</button>
+            <div style="flex:1"></div>
+            <button type="button" id="btnSaveVault" class="btn btn-primary">Klasörü uygula</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Lightbox -->
+  <div id="modalLightbox" class="modal-backdrop" style="display:none">
+    <div class="lightbox-content">
+      <div class="lightbox-bar">
+        <span id="lightboxTitle"></span>
+        <button class="icon-btn-sm" data-close="modalLightbox">✕</button>
+      </div>
+      <img id="lightboxImg" alt="Görsel görünümü" />
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script src="./static/markdown.js?v=8"></script>
+  <script src="./static/richtext.js?v=9"></script>
+  <script src="./static/whiteboard.js?v=8"></script>
+  <script src="./static/demo.js?v=1"></script>
+  <script src="./static/app.js?v=8"></script>
+</body>
+</html>
