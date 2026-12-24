@@ -1806,7 +1806,14 @@
   }
 
   // ---------- Modals & Popovers ----------
-  function openModal(id) { $(id).style.display = "grid"; }
+  function openModal(id) {
+    const el = $(id);
+    if (!el) return;
+    el.style.display = "flex";
+    const body = el.querySelector(".modal-body");
+    if (body) body.scrollTop = 0;
+    syncVisualViewport();
+  }
   function closeModal(id) { $(id).style.display = "none"; }
   function closeAllModals() {
     document.querySelectorAll(".modal-backdrop").forEach((m) => (m.style.display = "none"));
@@ -2649,6 +2656,139 @@
     });
   }
 
+  // ---------- Global Safe Area, Keyboard Avoidance & Auto-Scroll to Focused Input ----------
+  function isFocusableField(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const tag = el.tagName;
+    if (tag === "TEXTAREA" || tag === "SELECT") return true;
+    if (tag === "INPUT") {
+      const t = (el.type || "text").toLowerCase();
+      return !["checkbox", "radio", "button", "submit", "reset", "file", "hidden", "color"].includes(t);
+    }
+    return Boolean(el.isContentEditable);
+  }
+
+  function findScrollableAncestor(el) {
+    let cur = el && el.isContentEditable ? el : el && el.parentElement;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const style = window.getComputedStyle(cur);
+      const oy = style.overflowY;
+      if ((oy === "auto" || oy === "scroll" || oy === "overlay") && cur.scrollHeight > cur.clientHeight + 2) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function getTargetRectForScroll(el) {
+    if (el.isContentEditable) {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        const rects = range.getClientRects();
+        const caretRect = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
+        if (caretRect && (caretRect.height > 0 || caretRect.top > 0)) {
+          return {
+            top: caretRect.top,
+            bottom: caretRect.bottom || caretRect.top + 24,
+            height: caretRect.height || 24,
+          };
+        }
+      }
+    }
+    return el.getBoundingClientRect();
+  }
+
+  function ensureFocusedVisible(el, smooth = true) {
+    if (!isFocusableField(el)) return;
+    const container = findScrollableAncestor(el);
+    if (!container) return;
+
+    const vv = window.visualViewport;
+    const vvt = vv ? vv.offsetTop : 0;
+    const vvh = vv ? vv.height : window.innerHeight;
+    const cRect = container.getBoundingClientRect();
+    const tRect = getTargetRectForScroll(el);
+    if (!tRect || !cRect.height) return;
+
+    // Effective visible window inside the scroll container AND above the virtual keyboard
+    const visibleTop = Math.max(cRect.top, vvt) + 16;
+    const visibleBottom = Math.min(cRect.bottom, vvt + vvh) - 28;
+    if (visibleBottom <= visibleTop) return;
+
+    let delta = 0;
+    if (tRect.bottom > visibleBottom) {
+      // Push focused input cleanly above keyboard / modal bottom edge
+      delta = tRect.bottom - visibleBottom;
+    } else if (tRect.top < visibleTop) {
+      delta = tRect.top - visibleTop;
+    }
+
+    if (Math.abs(delta) > 2) {
+      const nextTop = Math.max(0, Math.min(container.scrollHeight - container.clientHeight, container.scrollTop + delta));
+      if (typeof container.scrollTo === "function") {
+        container.scrollTo({ top: nextTop, behavior: smooth ? "smooth" : "auto" });
+      } else {
+        container.scrollTop = nextTop;
+      }
+    }
+  }
+
+  let kbScrollTimer = null;
+  function scheduleFocusScroll(el, smooth = true) {
+    if (!isFocusableField(el)) return;
+    requestAnimationFrame(() => ensureFocusedVisible(el, smooth));
+    clearTimeout(kbScrollTimer);
+    // Re-run after virtual keyboard slide-up animation finishes (iOS/Android ~250-300ms)
+    kbScrollTimer = setTimeout(() => {
+      if (document.activeElement === el) {
+        ensureFocusedVisible(el, smooth);
+      }
+    }, 280);
+  }
+
+  function syncVisualViewport() {
+    const vv = window.visualViewport;
+    const root = document.documentElement.style;
+    const vvh = vv ? Math.round(vv.height) : window.innerHeight;
+    const vvt = vv ? Math.round(vv.offsetTop) : 0;
+    const kbInset = vv ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0;
+
+    root.setProperty("--vvh", `${vvh}px`);
+    root.setProperty("--vvt", `${vvt}px`);
+    root.setProperty("--kb-inset", `${kbInset}px`);
+    document.body.classList.toggle("keyboard-open", kbInset > 80);
+
+    if (document.activeElement && isFocusableField(document.activeElement)) {
+      ensureFocusedVisible(document.activeElement, false);
+    }
+  }
+
+  function initViewportAndKeyboardAvoidance() {
+    syncVisualViewport();
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", syncVisualViewport);
+      window.visualViewport.addEventListener("scroll", syncVisualViewport);
+    }
+    window.addEventListener("resize", syncVisualViewport);
+
+    // Auto-scroll ANY focused input/textarea/select/contenteditable into view above keyboard
+    document.addEventListener("focusin", (e) => {
+      if (isFocusableField(e.target)) {
+        scheduleFocusScroll(e.target, true);
+      }
+    });
+
+    // Keep typing caret visible when typing near bottom of a long contenteditable/textarea
+    document.addEventListener("input", (e) => {
+      if (isFocusableField(e.target)) {
+        ensureFocusedVisible(e.target, false);
+      }
+    });
+  }
+
+  initViewportAndKeyboardAvoidance();
   initSplitters();
   bindEvents();
   loadAll(false).catch((err) => showToast(`Başlatma hatası: ${err.message}`, "err", 5000));
