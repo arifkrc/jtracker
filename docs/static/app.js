@@ -1163,7 +1163,9 @@
     images.forEach((img) => {
       const tile = document.createElement("div");
       tile.className = "image-tile";
-      const src = `${img.url}?t=${encodeURIComponent(task.updated_at || "")}`;
+      const src = /^(data:|blob:)/i.test(img.url || "")
+        ? img.url
+        : `${img.url}?t=${encodeURIComponent(task.updated_at || "")}`;
       tile.innerHTML = `
         <div class="image-thumb" title="Büyüt">
           <img src="${escapeHtml(src)}" alt="${escapeHtml(img.caption || img.filename)}" loading="lazy" />

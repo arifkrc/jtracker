@@ -667,8 +667,21 @@
       if (!task) return jsonResp({ error: "Kart bulunamadı." }, 404);
 
       if (method === "DELETE") {
+        const removed = (task.images || []).find((i) => i.filename === oldFile);
         task.images = (task.images || []).filter((i) => i.filename !== oldFile);
         delete imageStore[`/vault-files/${key}/images/${oldFile}`];
+        if (task.notes && removed) {
+          const escFile = oldFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          task.notes = task.notes
+            .replace(new RegExp(`<figure\\b[^>]*>(?:(?!</figure>).)*?(?:\\./)?images/${escFile}(?:(?!</figure>).)*?</figure>`, "gi"), "")
+            .replace(new RegExp(`<img\\b[^>]*src=["'][^"']*(?:\\./)?images/${escFile}[^"']*["'][^>]*>`, "gi"), "");
+          if (removed.url && removed.url.startsWith("data:")) {
+            const escUrl = removed.url.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            task.notes = task.notes
+              .replace(new RegExp(`<figure\\b[^>]*>(?:(?!</figure>).)*?${escUrl}(?:(?!</figure>).)*?</figure>`, "gi"), "")
+              .replace(new RegExp(`<img\\b[^>]*src=["']${escUrl}["'][^>]*>`, "gi"), "");
+          }
+        }
         task.updated_at = nowIso();
         await persistAll();
         await removeDiskEntry([key, "images", oldFile]);
@@ -680,8 +693,19 @@
         const newFile = `${sanitizeSlug(body.name || oldFile, "gorsel")}${ext}`;
         const img = (task.images || []).find((i) => i.filename === oldFile);
         if (!img) return jsonResp({ error: "Görsel bulunamadı." }, 404);
+        if (newFile !== oldFile && (task.images || []).some((i) => i.filename === newFile)) {
+          return jsonResp({ error: `'${newFile}' zaten mevcut.`, code: "already_exists" }, 409);
+        }
         img.filename = newFile;
         if (body.caption !== undefined) img.caption = String(body.caption);
+        if (newFile !== oldFile) {
+          imageStore[`/vault-files/${key}/images/${newFile}`] = imageStore[`/vault-files/${key}/images/${oldFile}`] || img.url;
+          delete imageStore[`/vault-files/${key}/images/${oldFile}`];
+          await removeDiskEntry([key, "images", oldFile]);
+          if (img.url && img.url.startsWith("data:")) {
+            await writeDiskBinaryFromDataUrl([key, "images", newFile], img.url);
+          }
+        }
         task.updated_at = nowIso();
         await persistAll();
         await writeDiskText([key, `${key}.md`], serializeTaskMd(task));
@@ -715,6 +739,8 @@
 
     // ---- General Notes ----
     if (apiPath === "/api/notes" && method === "GET") {
+      notes.sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+      notes.sort((a, b) => (a.pinned ? 0 : 1) - (b.pinned ? 0 : 1));
       return jsonResp({ notes });
     }
     if (apiPath === "/api/notes" && method === "POST") {

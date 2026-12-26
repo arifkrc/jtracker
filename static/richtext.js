@@ -41,6 +41,13 @@
     return /^(https?:|mailto:|\/vault-files\/|\.?\/?images\/)/i.test(u);
   }
 
+  function isSafeImageSrc(raw) {
+    const u = String(raw || "").trim();
+    if (isSafeRichUrl(u)) return true;
+    // Allow raster base64 images for serverless browser mode (explicitly exclude SVG to prevent XSS)
+    return /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(u);
+  }
+
   function sanitizeStyleAttr(rawStyle) {
     const kept = [];
     String(rawStyle || "").split(";").forEach((decl) => {
@@ -106,7 +113,7 @@
           return;
         }
         if (tag === "IMG" && (name === "src" || name === "alt" || name === "title")) {
-          if (name === "src" && !isSafeRichUrl(val)) {
+          if (name === "src" && !isSafeImageSrc(val)) {
             node.removeAttribute("src");
           }
           return;
@@ -635,7 +642,7 @@
     }
 
     insertImage(url, caption, align = "center", width = "60%") {
-      if (!isSafeRichUrl(url)) return;
+      if (!isSafeImageSrc(url)) return;
       this._restoreSelection();
       const safeCap = String(caption || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
       const safeUrl = String(url || "").replace(/"/g, "&quot;");
