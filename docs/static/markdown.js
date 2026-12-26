@@ -37,15 +37,15 @@
       return `\u0000CODE${idx}\u0000`;
     });
 
-    // Images ![alt](url)
-    text = text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, url) => {
-      const src = sanitizeUrl(url, taskKey);
+    // Images ![alt](<url>) or ![alt](url)
+    text = text.replace(/!\[([^\]]*)\]\((?:&lt;([^&]+)&gt;|([^)\s]+(?:\([^)]*\)[^)\s]*)*))\)/g, (_, alt, angleUrl, stdUrl) => {
+      const src = sanitizeUrl(angleUrl || stdUrl, taskKey);
       return `<img src="${escapeHtml(src)}" alt="${alt}" data-lightbox-src="${escapeHtml(src)}" data-lightbox-title="${alt}" />`;
     });
 
-    // Links [label](url)
-    text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, url) => {
-      const href = sanitizeUrl(url, taskKey);
+    // Links [label](<url>) or [label](url) (supports balanced parentheses in URLs)
+    text = text.replace(/\[([^\]]+)\]\((?:&lt;([^&]+)&gt;|([^)\s]+(?:\([^)]*\)[^)\s]*)*))\)/g, (_, label, angleUrl, stdUrl) => {
+      const href = sanitizeUrl(angleUrl || stdUrl, taskKey);
       return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
     });
 
@@ -54,6 +54,7 @@
     text = text.replace(/__([^_]+)__/g, "<strong>$1</strong>");
     text = text.replace(/~~([^~]+)~~/g, "<del>$1</del>");
     text = text.replace(/(^|[^\*])\*([^*]+)\*/g, "$1<em>$2</em>");
+    text = text.replace(/(^|[^\w_])_([^_\n]+)_(?=[^\w_]|$)/g, "$1<em>$2</em>");
 
     // Restore code spans
     text = text.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)] || "");

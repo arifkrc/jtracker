@@ -106,6 +106,8 @@
     boards: [],
     activeBoard: null,
     boardSaveTimer: null,
+    boardDirty: {},
+    boardDirtyId: null,
   };
 
   let taskRichEditor = null;
@@ -174,6 +176,10 @@
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   }
 
+  function stripHtml(raw) {
+    return String(raw || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  }
+
   function nowDisplayTime() {
     const d = new Date();
     const pad = (n) => String(n).padStart(2, "0");
@@ -229,6 +235,7 @@
   async function switchView(viewName) {
     if (state.saveTimer) await flushPendingSave();
     if (state.noteSaveTimer) await flushGeneralNoteSave();
+    if (state.boardSaveTimer) await flushBoardSave();
     if (taskRichEditor) taskRichEditor.hideImageBar();
     if (generalRichEditor) generalRichEditor.hideImageBar();
 
@@ -527,7 +534,7 @@
       if (q) {
         const hay = [
           t.key, t.summary, t.status, t.assignee, t.sprint,
-          (t.labels || []).join(" "), t.description, t.notes,
+          (t.labels || []).join(" "), stripHtml(t.description), stripHtml(t.notes),
           (t.updates || []).map((u) => `${u.title || ""} ${u.text || ""}`).join(" "),
         ].join(" ").toLowerCase();
         if (!hay.includes(q)) return false;
@@ -679,14 +686,6 @@
       p.classList.toggle("expanded", isExp);
       p.classList.toggle("collapsed", isCollapsed);
       if (isExp && p.parentElement) p.parentElement.classList.add("contains-expanded");
-      const foldBtn = p.querySelector(`[data-fold-label="${name}"]`);
-      if (foldBtn) {
-        if (name === "updates") {
-          foldBtn.textContent = isCollapsed ? "Aç ⌄" : "Gizle ⌃";
-        } else {
-          foldBtn.textContent = isCollapsed ? "Devamını gör ⌄" : "Daha az göster ⌃";
-        }
-      }
     });
 
     const ds = $("descSplitter");
@@ -1526,7 +1525,7 @@
     const q = state.noteSearch.trim().toLowerCase();
     const filtered = state.generalNotes.filter((n) => {
       if (!q) return true;
-      return `${n.title} ${n.category} ${n.content}`.toLowerCase().includes(q);
+      return `${n.title} ${n.category} ${stripHtml(n.content)}`.toLowerCase().includes(q);
     });
     if (!filtered.length) {
       list.innerHTML = `<div class="empty-list-msg">Not bulunamadı.</div>`;
@@ -1651,6 +1650,7 @@
 
   async function openBoard(boardId) {
     try {
+      if (state.boardSaveTimer) await flushBoardSave();
       const res = await api(`/api/boards/${encodeURIComponent(boardId)}`);
       state.activeBoard = res.board;
       $("wbTitleInput").value = res.board.title || "Whiteboard";
@@ -1683,25 +1683,44 @@
 
   function queueBoardSave(payload) {
     if (!state.activeBoard) return;
+    const targetId = state.activeBoard.id;
+    if (state.boardDirtyId && state.boardDirtyId !== targetId) {
+      state.boardDirty = {};
+    }
+    state.boardDirtyId = targetId;
+    Object.assign(state.boardDirty, payload);
     if (state.boardSaveTimer) clearTimeout(state.boardSaveTimer);
-    state.boardSaveTimer = setTimeout(async () => {
-      try {
-        const res = await api(`/api/boards/${encodeURIComponent(state.activeBoard.id)}`, {
-          method: "PUT",
-          body: payload,
-        });
+    state.boardSaveTimer = setTimeout(() => flushBoardSave(), 450);
+  }
+
+  async function flushBoardSave() {
+    if (state.boardSaveTimer) {
+      clearTimeout(state.boardSaveTimer);
+      state.boardSaveTimer = null;
+    }
+    const targetId = state.boardDirtyId;
+    const payload = { ...state.boardDirty };
+    state.boardDirty = {};
+    state.boardDirtyId = null;
+    if (!targetId || !Object.keys(payload).length) return;
+    try {
+      const res = await api(`/api/boards/${encodeURIComponent(targetId)}`, {
+        method: "PUT",
+        body: payload,
+      });
+      if (state.activeBoard && state.activeBoard.id === res.board.id) {
         state.activeBoard = res.board;
-        const idx = state.boards.findIndex((b) => b.id === res.board.id);
-        if (idx !== -1) {
-          state.boards[idx].title = res.board.title;
-          state.boards[idx].element_count = (res.board.elements || []).length;
-          state.boards[idx].updated_at = res.board.updated_at;
-          renderBoardsList();
-        }
-      } catch (err) {
-        showToast(err.message, "err");
       }
-    }, 450);
+      const idx = state.boards.findIndex((b) => b.id === res.board.id);
+      if (idx !== -1) {
+        state.boards[idx].title = res.board.title;
+        state.boards[idx].element_count = (res.board.elements || []).length;
+        state.boards[idx].updated_at = res.board.updated_at;
+        renderBoardsList();
+      }
+    } catch (err) {
+      showToast(err.message, "err");
+    }
   }
 
   function initWhiteboardUI() {
@@ -1720,6 +1739,7 @@
       onZoomChange: (z) => {
         $("wbZoomLabel").textContent = `${Math.round(z * 100)}%`;
       },
+      onError: (msg) => showToast(msg, "err"),
     });
 
     // Swatches
@@ -1788,6 +1808,12 @@
     $("btnWbDeleteBoard").addEventListener("click", async () => {
       if (!state.activeBoard) return;
       if (!confirm(`'${state.activeBoard.title}' tahtası silinsin mi?`)) return;
+      if (state.boardSaveTimer) {
+        clearTimeout(state.boardSaveTimer);
+        state.boardSaveTimer = null;
+      }
+      state.boardDirty = {};
+      state.boardDirtyId = null;
       try {
         await api(`/api/boards/${encodeURIComponent(state.activeBoard.id)}`, { method: "DELETE" });
         state.boards = state.boards.filter((b) => b.id !== state.activeBoard.id);
@@ -1806,10 +1832,29 @@
   }
 
   // ---------- Modals & Popovers ----------
-  function openModal(id) { $(id).style.display = "grid"; }
-  function closeModal(id) { $(id).style.display = "none"; }
+  function openModal(id) {
+    const el = $(id);
+    if (!el) return;
+    el.style.display = "flex";
+    const body = el.querySelector(".modal-body");
+    if (body) body.scrollTop = 0;
+    syncVisualViewport();
+  }
+  function closeModal(id) {
+    const el = $(id);
+    if (!el) return;
+    if (document.activeElement && el.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
+    el.style.display = "none";
+  }
   function closeAllModals() {
-    document.querySelectorAll(".modal-backdrop").forEach((m) => (m.style.display = "none"));
+    document.querySelectorAll(".modal-backdrop").forEach((m) => {
+      if (document.activeElement && m.contains(document.activeElement)) {
+        document.activeElement.blur();
+      }
+      m.style.display = "none";
+    });
   }
   function closePopovers() {
     $("filterPopover").style.display = "none";
@@ -2276,6 +2321,11 @@
       closePopovers();
       const task = selectedTask();
       if (!task || !confirm(`'${task.key}' kartı ve klasörü silinsin mi?`)) return;
+      if (state.saveTimer) {
+        clearTimeout(state.saveTimer);
+        state.saveTimer = null;
+      }
+      state.dirtyFields = {};
       try {
         await api(`/api/tasks/${encodeURIComponent(task.key)}`, { method: "DELETE" });
         state.tasks = state.tasks.filter((t) => t.key !== task.key);
@@ -2292,7 +2342,12 @@
       $("talepCollapsedPreview").textContent = e.target.value || "Başlıksız talep";
       queueTaskSave({ summary: e.target.value });
     });
-    $("metaStatus").addEventListener("change", (e) => queueTaskSave({ status: e.target.value.trim() || "To Do" }, true));
+    $("metaStatus").addEventListener("change", (e) => {
+      const nextName = e.target.value.trim() || "To Do";
+      const matched = (state.statuses || []).find((s) => s.name.toLowerCase() === nextName.toLowerCase());
+      const patch = matched ? { status: nextName, status_category: matched.category } : { status: nextName };
+      queueTaskSave(patch, true);
+    });
     $("metaPriority").addEventListener("change", (e) => queueTaskSave({ priority: e.target.value }, true));
     $("metaIssueType").addEventListener("change", (e) => queueTaskSave({ issue_type: e.target.value.trim() || "Task" }, true));
     $("metaAssignee").addEventListener("change", (e) => queueTaskSave({ assignee: e.target.value.trim() }, true));
@@ -2518,6 +2573,11 @@
     $("btnDeleteGeneralNote").addEventListener("click", async () => {
       const n = selectedGeneralNote();
       if (!n || !confirm(`'${n.title}' notu silinsin mi?`)) return;
+      if (state.noteSaveTimer) {
+        clearTimeout(state.noteSaveTimer);
+        state.noteSaveTimer = null;
+      }
+      state.noteDirty = {};
       try {
         await api(`/api/notes/${encodeURIComponent(n.id)}`, { method: "DELETE" });
         state.generalNotes = state.generalNotes.filter((x) => x.id !== n.id);
@@ -2593,9 +2653,17 @@
       if (!path) return;
       try {
         await flushPendingSave();
+        await flushGeneralNoteSave();
+        await flushBoardSave();
         await api("/api/config", { method: "PUT", body: { vault_dir: path } });
+        state.generalNotes = [];
+        state.selectedNoteId = null;
+        state.boards = [];
+        state.activeBoard = null;
         closeModal("modalSettings");
         await loadAll(false);
+        if (state.activeView === "notes") await loadGeneralNotes();
+        else if (state.activeView === "whiteboard") await loadBoards();
         showToast("Klasör güncellendi.");
       } catch (err) { showToast(err.message, "err"); }
     });
@@ -2633,7 +2701,9 @@
       btn.addEventListener("click", () => closeModal(btn.dataset.close));
     });
     document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
-      backdrop.addEventListener("click", (e) => { if (e.target === backdrop) backdrop.style.display = "none"; });
+      backdrop.addEventListener("click", (e) => {
+        if (e.target === backdrop) closeModal(backdrop.id);
+      });
     });
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
@@ -2649,6 +2719,147 @@
     });
   }
 
+  // ---------- Global Safe Area, Keyboard Avoidance & Auto-Scroll to Focused Input ----------
+  function isFocusableField(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const tag = el.tagName;
+    if (tag === "TEXTAREA" || tag === "SELECT") return true;
+    if (tag === "INPUT") {
+      const t = (el.type || "text").toLowerCase();
+      return !["checkbox", "radio", "button", "submit", "reset", "file", "hidden", "color"].includes(t);
+    }
+    return Boolean(el.isContentEditable);
+  }
+
+  function findScrollableAncestor(el) {
+    let cur = el && el.isContentEditable ? el : el && el.parentElement;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const style = window.getComputedStyle(cur);
+      const oy = style.overflowY;
+      if ((oy === "auto" || oy === "scroll" || oy === "overlay") && cur.scrollHeight > cur.clientHeight + 2) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function getTargetRectForScroll(el) {
+    if (el.isContentEditable) {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        const rects = range.getClientRects();
+        const caretRect = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
+        if (caretRect && (caretRect.height > 0 || caretRect.top > 0)) {
+          return {
+            top: caretRect.top,
+            bottom: caretRect.bottom || caretRect.top + 24,
+            height: caretRect.height || 24,
+          };
+        }
+        // Fallback to active block element (e.g. empty <p><br></p>) instead of jumping to editor bottom
+        const node = range.startContainer;
+        const blockEl = node && node.nodeType === 1 ? node : node && node.parentElement;
+        if (blockEl && blockEl !== el && el.contains(blockEl)) {
+          const bRect = blockEl.getBoundingClientRect();
+          if (bRect && bRect.height > 0) return bRect;
+        }
+        return null;
+      }
+    }
+    return el.getBoundingClientRect();
+  }
+
+  function ensureFocusedVisible(el, smooth = true) {
+    if (!isFocusableField(el)) return;
+    const container = findScrollableAncestor(el);
+    if (!container) return;
+
+    const vv = window.visualViewport;
+    const vvt = vv ? vv.offsetTop : 0;
+    const vvh = vv ? vv.height : window.innerHeight;
+    const cRect = container.getBoundingClientRect();
+    const tRect = getTargetRectForScroll(el);
+    if (!tRect || !cRect.height) return;
+
+    // Effective visible window inside the scroll container AND above the virtual keyboard
+    const visibleTop = Math.max(cRect.top, vvt) + 16;
+    const visibleBottom = Math.min(cRect.bottom, vvt + vvh) - 28;
+    if (visibleBottom <= visibleTop) return;
+
+    let delta = 0;
+    if (tRect.bottom > visibleBottom) {
+      // Push focused input cleanly above keyboard / modal bottom edge
+      delta = tRect.bottom - visibleBottom;
+    } else if (tRect.top < visibleTop) {
+      delta = tRect.top - visibleTop;
+    }
+
+    if (Math.abs(delta) > 2) {
+      const nextTop = Math.max(0, Math.min(container.scrollHeight - container.clientHeight, container.scrollTop + delta));
+      if (typeof container.scrollTo === "function") {
+        container.scrollTo({ top: nextTop, behavior: smooth ? "smooth" : "auto" });
+      } else {
+        container.scrollTop = nextTop;
+      }
+    }
+  }
+
+  let kbScrollTimer = null;
+  function scheduleFocusScroll(el, smooth = true) {
+    if (!isFocusableField(el)) return;
+    requestAnimationFrame(() => ensureFocusedVisible(el, smooth));
+    clearTimeout(kbScrollTimer);
+    // Re-run after virtual keyboard slide-up animation finishes (iOS/Android ~250-300ms)
+    kbScrollTimer = setTimeout(() => {
+      if (document.activeElement === el) {
+        ensureFocusedVisible(el, smooth);
+      }
+    }, 280);
+  }
+
+  function syncVisualViewport() {
+    const vv = window.visualViewport;
+    const root = document.documentElement.style;
+    const vvh = vv ? Math.round(vv.height) : window.innerHeight;
+    const vvt = vv ? Math.round(vv.offsetTop) : 0;
+    const kbInset = vv ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0;
+
+    root.setProperty("--vvh", `${vvh}px`);
+    root.setProperty("--vvt", `${vvt}px`);
+    root.setProperty("--kb-inset", `${kbInset}px`);
+    document.body.classList.toggle("keyboard-open", kbInset > 80);
+
+    if (document.activeElement && isFocusableField(document.activeElement)) {
+      ensureFocusedVisible(document.activeElement, false);
+    }
+  }
+
+  function initViewportAndKeyboardAvoidance() {
+    syncVisualViewport();
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", syncVisualViewport);
+      window.visualViewport.addEventListener("scroll", syncVisualViewport);
+    }
+    window.addEventListener("resize", syncVisualViewport);
+
+    // Auto-scroll ANY focused input/textarea/select/contenteditable into view above keyboard
+    document.addEventListener("focusin", (e) => {
+      if (isFocusableField(e.target)) {
+        scheduleFocusScroll(e.target, true);
+      }
+    });
+
+    // Keep typing caret visible when typing near bottom of a long contenteditable/textarea
+    document.addEventListener("input", (e) => {
+      if (isFocusableField(e.target)) {
+        ensureFocusedVisible(e.target, false);
+      }
+    });
+  }
+
+  initViewportAndKeyboardAvoidance();
   initSplitters();
   bindEvents();
   loadAll(false).catch((err) => showToast(`Başlatma hatası: ${err.message}`, "err", 5000));

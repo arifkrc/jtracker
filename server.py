@@ -8,6 +8,7 @@ import html as html_lib
 import ipaddress
 import json
 import mimetypes
+import os
 import re
 import socket
 import ssl
@@ -641,27 +642,48 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/pick-folder":
-                if sys.platform != "darwin":
-                    self._send_error_json(
-                        "Klasör seçici yalnızca macOS üzerinde destekleniyor. Yolu manuel girebilirsiniz.",
-                        HTTPStatus.BAD_REQUEST,
+                if sys.platform == "darwin":
+                    proc = subprocess.run(
+                        [
+                            "osascript",
+                            "-e",
+                            'POSIX path of (choose folder with prompt "Notlar / Vault klasörünü seçin")',
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
                     )
+                    if proc.returncode != 0:
+                        self._send_json({"cancelled": True, "path": ""})
+                        return
+                    chosen = proc.stdout.strip().rstrip("/")
+                    self._send_json({"cancelled": False, "path": chosen})
                     return
-                proc = subprocess.run(
-                    [
-                        "osascript",
-                        "-e",
-                        'POSIX path of (choose folder with prompt "Notlar / Vault klasörünü seçin")',
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
+
+                if sys.platform.startswith("win"):
+                    ps_script = (
+                        "Add-Type -AssemblyName System.Windows.Forms; "
+                        "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+                        "$d.Description = 'Notlar / Vault klasörünü seçin'; "
+                        "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }"
+                    )
+                    proc = subprocess.run(
+                        ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
+                    )
+                    chosen = (proc.stdout or "").strip()
+                    if proc.returncode != 0 or not chosen:
+                        self._send_json({"cancelled": True, "path": ""})
+                        return
+                    self._send_json({"cancelled": False, "path": chosen})
+                    return
+
+                self._send_error_json(
+                    "Klasör seçici bu işletim sisteminde desteklenmiyor. Yolu manuel girebilirsiniz.",
+                    HTTPStatus.BAD_REQUEST,
                 )
-                if proc.returncode != 0:
-                    self._send_json({"cancelled": True, "path": ""})
-                    return
-                chosen = proc.stdout.strip().rstrip("/")
-                self._send_json({"cancelled": False, "path": chosen})
                 return
 
             if path == "/api/open-folder":
@@ -673,6 +695,8 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
                     return
                 if sys.platform == "darwin":
                     subprocess.Popen(["open", str(target)])
+                elif sys.platform.startswith("win"):
+                    os.startfile(str(target))  # type: ignore[attr-defined]
                 elif sys.platform.startswith("linux"):
                     subprocess.Popen(["xdg-open", str(target)])
                 self._send_json({"ok": True, "path": str(target)})

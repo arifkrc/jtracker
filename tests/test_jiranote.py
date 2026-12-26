@@ -330,6 +330,25 @@ class ServerSecurityAndApiTests(unittest.TestCase):
         self.assertEqual(s1, 404)
         self.assertEqual(s2, 404)
 
+    def test_windows_open_folder_and_pick_folder_support(self) -> None:
+        hdrs = {"Content-Type": "application/json"}
+        with mock.patch.object(server.sys, "platform", "win32"), \
+             mock.patch.object(server.os, "startfile", create=True) as mock_startfile:
+            status, _, body = self._req("POST", "/api/open-folder", body=b"{}", headers=hdrs)
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(body)["ok"])
+            mock_startfile.assert_called_once()
+
+        fake_proc = mock.MagicMock(returncode=0, stdout="C:\\Users\\Test\\Notes\r\n")
+        with mock.patch.object(server.sys, "platform", "win32"), \
+             mock.patch.object(server.subprocess, "run", return_value=fake_proc) as mock_run:
+            status, _, body = self._req("POST", "/api/pick-folder", body=b"{}", headers=hdrs)
+            self.assertEqual(status, 200)
+            data = json.loads(body)
+            self.assertFalse(data["cancelled"])
+            self.assertEqual(data["path"], "C:\\Users\\Test\\Notes")
+            self.assertEqual(mock_run.call_args[0][0][0], "powershell")
+
 
 if __name__ == "__main__":
     unittest.main()

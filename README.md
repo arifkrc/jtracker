@@ -34,16 +34,26 @@ Jira kartlarınızı API üzerinden filtreli olarak çekip; her talep için kend
     ```
   - İsterseniz **Ayarlar → Klasör & Markdown** sekmesinden mevcut Obsidian/iCloud klasörünüzü seçebilirsiniz.
 
-## Başlatma
+## Başlatma & Kullanım Seçenekleri
 
-Harici paket (`npm` veya `pip`) kurulumu gerekmez; macOS'taki yerleşik Python 3 ile doğrudan çalışır:
+### 1. Tarayıcıda Kurulumsuz Kullanım (Windows & macOS — Python Gerekmez)
 
-```bash
-./start.sh
-# veya farklı portla:
-./start.sh --port 9000
-```
-veya Finder üzerinden `Baslat.command` dosyasına çift tıklayabilirsiniz.
+GitHub Pages üzerinden doğrudan tarayıcıda açabilirsiniz (`docs/`):
+- Tüm kartlarınız, notlarınız, filtreleriniz ve tahtalarınız tarayıcıda (**IndexedDB**) kalıcı olarak saklanır.
+- Chrome veya Edge'de **Ayarlar → Klasör & Markdown → Seç** ile bilgisayarınızdan bir klasör seçtiğinizde tüm `.md` dosyaları ve `images/` klasörleri doğrudan diskinize yazılır (File System Access API).
+- *Not:* Canlı Jira API bağlantısı (tarayıcı CORS kısıtı nedeniyle) aşağıdaki lokal başlatıcı ile çalışır.
+
+### 2. Lokal Çalıştırma (Windows & macOS — Canlı Jira API Desteği)
+
+Harici paket (`npm` veya `pip`) kurulumu gerekmez; yalnızca Python 3 yeterlidir:
+
+- **Windows:** `Baslat.bat` dosyasına çift tıklayın (veya komut satırında `Baslat.bat 9000`).
+- **macOS:** `Baslat.command` dosyasına çift tıklayın veya terminalde:
+  ```bash
+  ./start.sh
+  # veya farklı portla:
+  ./start.sh --port 9000
+  ```
 
 Varsayılan adres: `http://127.0.0.1:8765`
 

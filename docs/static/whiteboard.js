@@ -29,6 +29,8 @@
       this.onRequestImage = opts.onRequestImage || (() => {});
       this.onToolChange = opts.onToolChange || (() => {});
       this.onZoomChange = opts.onZoomChange || (() => {});
+      this.onError = opts.onError || (() => {});
+      this._wheelSaveTimer = null;
 
       this.elements = [];
       this.viewport = { x: 0, y: 0, zoom: 1 };
@@ -197,12 +199,52 @@
         this.render();
         this._emitChange();
       };
+      img.onerror = () => {
+        this.onError("Görsel yüklenemedi.");
+      };
       img.src = url;
     }
 
     exportPng(filename = "whiteboard.png") {
       const prevSel = this.selectedId;
       this.selectedId = null;
+
+      // Export full bounding box of all elements so nothing outside the viewport is clipped
+      if (this.elements.length > 0) {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        this.elements.forEach((el) => {
+          const b = this._bounds(el);
+          if (b.x < minX) minX = b.x;
+          if (b.y < minY) minY = b.y;
+          if (b.x + b.w > maxX) maxX = b.x + b.w;
+          if (b.y + b.h > maxY) maxY = b.y + b.h;
+        });
+        const pad = 48;
+        const expW = Math.max(320, Math.min(4096, Math.ceil(maxX - minX + pad * 2)));
+        const expH = Math.max(240, Math.min(4096, Math.ceil(maxY - minY + pad * 2)));
+        const off = document.createElement("canvas");
+        off.width = expW * 2;
+        off.height = expH * 2;
+        const octx = off.getContext("2d");
+        const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+        octx.scale(2, 2);
+        octx.fillStyle = isDark ? "#14181d" : "#fafbfc";
+        octx.fillRect(0, 0, expW, expH);
+        octx.save();
+        octx.translate(-minX + pad, -minY + pad);
+        for (let i = 0; i < this.elements.length; i++) {
+          this._drawElement(octx, this.elements[i], isDark);
+        }
+        octx.restore();
+        const link = document.createElement("a");
+        link.download = filename;
+        link.href = off.toDataURL("image/png");
+        link.click();
+        this.selectedId = prevSel;
+        this.render();
+        return;
+      }
+
       this.render();
       const link = document.createElement("a");
       link.download = filename;
@@ -648,6 +690,8 @@
             // Clicked without dragging — don't pollute undo stack
             this.history.pop();
           }
+        } else if (finishedMode === "pan" && moved) {
+          this._emitChange();
         }
         this._updateCursor();
       });
@@ -677,6 +721,8 @@
             this.viewport.y -= e.deltaY;
             this.scheduleRender();
           }
+          if (this._wheelSaveTimer) clearTimeout(this._wheelSaveTimer);
+          this._wheelSaveTimer = setTimeout(() => this._emitChange(), 400);
         },
         { passive: false }
       );
@@ -720,6 +766,8 @@
 
     _openInlineEditor(el) {
       this._commitAndCloseInlineEditor();
+      this._editingOrigText = el.text || "";
+      this._pushHistory();
       const ta = document.createElement("textarea");
       ta.className = "wb-inline-editor";
       ta.value = el.text || "";
@@ -728,7 +776,7 @@
       ta.style.top = `${pos.y}px`;
       ta.style.width = `${Math.max(140, (el.w || 180) * this.viewport.zoom)}px`;
       ta.style.height = `${Math.max(48, (el.h || 60) * this.viewport.zoom)}px`;
-      ta.style.fontSize = `${Math.round(14 * this.viewport.zoom)}px`;
+      ta.style.fontSize = `${Math.max(12, Math.round(14 * this.viewport.zoom))}px`;
 
       ta.addEventListener("blur", () => this._commitAndCloseInlineEditor());
       ta.addEventListener("keydown", (e) => {
@@ -748,18 +796,26 @@
       if (!this._textEditor) return;
       const ta = this._textEditor;
       const el = this._editingEl;
+      const origText = this._editingOrigText;
       this._textEditor = null;
       this._editingEl = null;
+      this._editingOrigText = null;
+      let changed = true;
       if (el) {
         el.text = ta.value;
+        changed = el.text !== origText;
         if (el.type === "text" && !el.text.trim()) {
           this.elements = this.elements.filter((x) => x.id !== el.id);
           if (this.selectedId === el.id) this.selectedId = null;
+          changed = true;
         }
+      }
+      if (!changed && this.history.length) {
+        this.history.pop();
       }
       ta.remove();
       this.render();
-      this._emitChange();
+      if (changed) this._emitChange();
     }
 
     // ---------- Rendering ----------
@@ -805,7 +861,10 @@
       ctx.save();
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
-      const stroke = el.stroke || (isDark ? "#e6edf3" : "#172b4d");
+      const rawStroke = el.stroke || (isDark ? "#e6edf3" : "#172b4d");
+      const hasLightFill = Boolean(el.fill && el.fill !== "transparent");
+      // Adapt default dark navy stroke (#172b4d) for dark-mode visibility when not on a light fill
+      const stroke = isDark && rawStroke.toLowerCase() === "#172b4d" && !hasLightFill ? "#e6edf3" : rawStroke;
       ctx.strokeStyle = stroke;
       ctx.lineWidth = el.strokeWidth || 2;
 

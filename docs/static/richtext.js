@@ -23,6 +23,125 @@
     return /<(p|div|h[1-6]|ul|ol|li|figure|img|strong|em|blockquote|br|span|table)\b/i.test(str || "");
   }
 
+  const ALLOWED_TAGS = new Set([
+    "P", "DIV", "BR", "SPAN", "STRONG", "B", "EM", "I", "U", "S", "DEL",
+    "H1", "H2", "H3", "H4", "H5", "H6",
+    "UL", "OL", "LI", "BLOCKQUOTE", "PRE", "CODE", "HR",
+    "FIGURE", "FIGCAPTION", "IMG", "A", "INPUT",
+    "TABLE", "THEAD", "TBODY", "TR", "TH", "TD", "FONT",
+  ]);
+
+  const SAFE_STYLE_PROPS = new Set([
+    "color", "background-color", "font-family", "font-size", "text-align", "width",
+  ]);
+
+  function isSafeRichUrl(raw) {
+    const u = String(raw || "").trim();
+    if (!u) return false;
+    return /^(https?:|mailto:|\/vault-files\/|\.?\/?images\/)/i.test(u);
+  }
+
+  function sanitizeStyleAttr(rawStyle) {
+    const kept = [];
+    String(rawStyle || "").split(";").forEach((decl) => {
+      const idx = decl.indexOf(":");
+      if (idx === -1) return;
+      const prop = decl.slice(0, idx).trim().toLowerCase();
+      const val = decl.slice(idx + 1).trim();
+      if (!SAFE_STYLE_PROPS.has(prop)) return;
+      if (/expression\s*\(|javascript:|url\s*\(/i.test(val)) return;
+      kept.push(`${prop}: ${val}`);
+    });
+    return kept.join("; ");
+  }
+
+  function sanitizeRichHtml(rawHtml) {
+    if (!rawHtml) return "";
+    const doc = new DOMParser().parseFromString(`<div>${rawHtml}</div>`, "text/html");
+    const root = doc.body.firstElementChild;
+    if (!root) return "";
+
+    function cleanNode(node) {
+      if (node.nodeType === 3) return; // Text node
+      if (node.nodeType !== 1) {
+        node.remove();
+        return;
+      }
+      const tag = node.tagName.toUpperCase();
+      if (["SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "SVG", "MATH", "LINK", "META"].includes(tag)) {
+        node.remove();
+        return;
+      }
+      if (!ALLOWED_TAGS.has(tag)) {
+        const frag = doc.createDocumentFragment();
+        while (node.firstChild) frag.appendChild(node.firstChild);
+        node.replaceWith(frag);
+        return;
+      }
+
+      // Clean attributes
+      [...node.attributes].forEach((attr) => {
+        const name = attr.name.toLowerCase();
+        const val = attr.value;
+        if (name.startsWith("on")) {
+          node.removeAttribute(attr.name);
+          return;
+        }
+        if (name === "style") {
+          const cleanCss = sanitizeStyleAttr(val);
+          if (cleanCss) node.setAttribute("style", cleanCss);
+          else node.removeAttribute("style");
+          return;
+        }
+        if (name === "class") {
+          const safeClasses = val.split(/\s+/).filter((c) => /^rt-[a-z0-9_-]+$|^checked$|^task-item$/i.test(c));
+          if (safeClasses.length) node.setAttribute("class", safeClasses.join(" "));
+          else node.removeAttribute("class");
+          return;
+        }
+        if (tag === "A" && (name === "href" || name === "target" || name === "rel")) {
+          if (name === "href" && !isSafeRichUrl(val)) {
+            node.setAttribute("href", "#");
+          }
+          return;
+        }
+        if (tag === "IMG" && (name === "src" || name === "alt" || name === "title")) {
+          if (name === "src" && !isSafeRichUrl(val)) {
+            node.removeAttribute("src");
+          }
+          return;
+        }
+        if (tag === "INPUT") {
+          if (name === "type" && val.toLowerCase() === "checkbox") return;
+          if (name === "checked") return;
+          node.removeAttribute(attr.name);
+          return;
+        }
+        if (tag === "FONT" && (name === "face" || name === "size" || name === "color")) {
+          return;
+        }
+        if (name === "contenteditable" && (tag === "FIGURE" || tag === "FIGCAPTION")) {
+          return;
+        }
+        node.removeAttribute(attr.name);
+      });
+
+      if (tag === "INPUT" && (node.getAttribute("type") || "").toLowerCase() !== "checkbox") {
+        node.remove();
+        return;
+      }
+      if (tag === "A") {
+        node.setAttribute("target", "_blank");
+        node.setAttribute("rel", "noopener noreferrer");
+      }
+
+      [...node.childNodes].forEach(cleanNode);
+    }
+
+    [...root.childNodes].forEach(cleanNode);
+    return root.innerHTML;
+  }
+
   function resolveImagesToUrl(html, urlPrefix) {
     if (!html || !urlPrefix) return html || "";
     return html.replace(/(src=["'])(?:\.\/)?images\/([^"']+)(["'])/gi, (_, pre, fname, post) => {
@@ -240,8 +359,14 @@
         if (this.selectedFigure) this.hideImageBar();
       });
 
-      ed.addEventListener("keyup", () => this._saveSelection());
-      ed.addEventListener("mouseup", () => this._saveSelection());
+      ed.addEventListener("keyup", () => {
+        this._saveSelection();
+        this._syncToolbarState();
+      });
+      ed.addEventListener("mouseup", () => {
+        this._saveSelection();
+        this._syncToolbarState();
+      });
 
       // Clean Enter handling inside checklist items (never nest checkboxes!)
       ed.addEventListener("keydown", (e) => {
@@ -321,7 +446,7 @@
         }
       });
 
-      document.addEventListener("click", (e) => {
+      this._onDocClick = (e) => {
         if (
           this.selectedFigure &&
           !this.imgBar.contains(e.target) &&
@@ -329,7 +454,54 @@
         ) {
           this.hideImageBar();
         }
+      };
+      this._onWinResize = () => {
+        if (this.selectedFigure) this.hideImageBar();
+      };
+      this._onSelectionChange = () => {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0 && this.editorEl.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+          this._syncToolbarState();
+        }
+      };
+      document.addEventListener("click", this._onDocClick);
+      window.addEventListener("resize", this._onWinResize);
+      document.addEventListener("selectionchange", this._onSelectionChange);
+    }
+
+    _syncToolbarState() {
+      const tb = this.toolbarEl;
+      if (!tb) return;
+      ["bold", "italic", "underline", "strikeThrough", "insertUnorderedList", "insertOrderedList"].forEach((cmd) => {
+        const btn = tb.querySelector(`[data-cmd="${cmd}"]`);
+        if (!btn) return;
+        try {
+          btn.classList.toggle("active", document.queryCommandState(cmd));
+        } catch {
+          // ignore
+        }
       });
+      const blockSel = tb.querySelector(".rt-block");
+      if (blockSel) {
+        try {
+          const val = String(document.queryCommandValue("formatBlock") || "P").toUpperCase().replace(/[<>]/g, "");
+          if (["P", "H1", "H2", "H3", "BLOCKQUOTE"].includes(val)) {
+            blockSel.value = val;
+          } else {
+            blockSel.value = "P";
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    destroy() {
+      this.hideImageBar();
+      if (this._onDocClick) document.removeEventListener("click", this._onDocClick);
+      if (this._onWinResize) window.removeEventListener("resize", this._onWinResize);
+      if (this._onSelectionChange) document.removeEventListener("selectionchange", this._onSelectionChange);
+      if (this.imgBar && this.imgBar.parentNode) this.imgBar.remove();
     }
 
     _selectFigure(fig) {
@@ -463,8 +635,9 @@
     }
 
     insertImage(url, caption, align = "center", width = "60%") {
+      if (!isSafeRichUrl(url)) return;
       this._restoreSelection();
-      const safeCap = String(caption || "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      const safeCap = String(caption || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
       const safeUrl = String(url || "").replace(/"/g, "&quot;");
       const figHtml = `<figure class="rt-figure rt-align-${align}" style="width: ${width};" contenteditable="false"><img src="${safeUrl}" alt="${safeCap}" />${
         safeCap ? `<figcaption contenteditable="true">${safeCap}</figcaption>` : ""
@@ -484,7 +657,7 @@
       }
       let html = "";
       if (looksLikeHtml(raw)) {
-        html = resolveImagesToUrl(raw, this.urlPrefix);
+        html = sanitizeRichHtml(resolveImagesToUrl(raw, this.urlPrefix));
       } else if (global.JiraNoteMD) {
         // Convert existing Markdown seamlessly into clean editable HTML
         html = global.JiraNoteMD.renderMarkdown(raw, {
@@ -495,7 +668,7 @@
         // Convert task-item checkboxes to editable rt-check-item style
         html = html.replace(/class="task-item(\s+checked)?"/g, 'class="rt-check-item$1"');
       } else {
-        html = `<p>${raw}</p>`;
+        html = `<p>${String(raw).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>`;
       }
       this.editorEl.innerHTML = html;
       this._healNestedChecklists();
