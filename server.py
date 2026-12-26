@@ -5,15 +5,18 @@ from __future__ import annotations
 
 import argparse
 import html as html_lib
+import ipaddress
 import json
 import mimetypes
 import re
+import socket
 import ssl
 import subprocess
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -122,6 +125,45 @@ def _clean_fetched_title(raw_title: str) -> str:
     return t[:120]
 
 
+def _validate_public_url(url: str) -> None:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("Geçerli bir http:// veya https:// linki girin.")
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname or hostname in ("localhost", "ip6-localhost", "ip6-loopback") or hostname.endswith(".local"):
+        raise ValueError("Yerel/iç ağ adresleri güvenlik nedeniyle çözümlenemez.")
+    try:
+        infos = socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError("Alan adı çözümlenemedi.") from exc
+    if not infos:
+        raise ValueError("Alan adı çözümlenemedi.")
+    for info in infos:
+        ip_str = info[4][0]
+        ip_obj = ipaddress.ip_address(ip_str)
+        if not ip_obj.is_global:
+            raise ValueError("Özel veya yerel ağ adreslerine sunucu isteği engellendi.")
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_public_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+def _extract_og_title(chunk: str) -> str:
+    patterns = (
+        r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:title["\']',
+    )
+    for pat in patterns:
+        m = re.search(pat, chunk, flags=re.IGNORECASE)
+        if m:
+            return m.group(1)
+    return ""
+
+
 def _resolve_link_metadata(raw_url: str) -> Dict[str, Any]:
     url = (raw_url or "").strip()
     if not url.startswith("http://") and not url.startswith("https://"):
@@ -132,6 +174,7 @@ def _resolve_link_metadata(raw_url: str) -> Dict[str, Any]:
     fetched = False
 
     try:
+        _validate_public_url(url)
         req = urllib.request.Request(
             url,
             headers={
@@ -141,17 +184,16 @@ def _resolve_link_metadata(raw_url: str) -> Dict[str, Any]:
             },
         )
         ctx = ssl.create_default_context()
-        with urllib.request.urlopen(req, context=ctx, timeout=2.5) as resp:
+        opener = urllib.request.build_opener(
+            _SafeRedirectHandler(),
+            urllib.request.HTTPSHandler(context=ctx),
+        )
+        with opener.open(req, timeout=2.5) as resp:
             ctype = (resp.headers.get("Content-Type") or "").lower()
             if "text/html" in ctype or "application/xhtml" in ctype:
                 chunk = resp.read(32768).decode("utf-8", errors="replace")
-                m_og = re.search(
-                    r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']',
-                    chunk,
-                    flags=re.IGNORECASE,
-                )
                 m_title = re.search(r"<title[^>]*>(.*?)</title>", chunk, flags=re.IGNORECASE | re.DOTALL)
-                candidate = (m_og.group(1) if m_og else "") or (m_title.group(1) if m_title else "")
+                candidate = _extract_og_title(chunk) or (m_title.group(1) if m_title else "")
                 cleaned = _clean_fetched_title(candidate)
                 if cleaned:
                     suggested = cleaned
@@ -200,6 +242,7 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(raw)
@@ -209,6 +252,40 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
         if code:
             body["code"] = code
         self._send_json(body, status=status)
+
+    def _check_csrf(self, require_json: bool = False) -> bool:
+        """Block cross-origin CSRF attempts from external websites."""
+        host_hdr = (self.headers.get("Host") or "").split(":", 1)[0].strip().lower()
+        allowed_hosts = {"127.0.0.1", "localhost", "::1"}
+        if host_hdr:
+            allowed_hosts.add(host_hdr)
+
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            o_host = (urllib.parse.urlparse(origin).hostname or "").lower()
+            if o_host not in allowed_hosts:
+                self._send_error_json("Çapraz kaynak (Origin) isteği reddedildi.", HTTPStatus.FORBIDDEN, code="csrf_blocked")
+                return False
+        else:
+            referer = (self.headers.get("Referer") or "").strip()
+            if referer:
+                r_host = (urllib.parse.urlparse(referer).hostname or "").lower()
+                if r_host not in allowed_hosts:
+                    self._send_error_json("Çapraz kaynak (Referer) isteği reddedildi.", HTTPStatus.FORBIDDEN, code="csrf_blocked")
+                    return False
+
+        if require_json:
+            length = int(self.headers.get("Content-Length") or "0")
+            if length > 0:
+                ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if ctype != "application/json":
+                    self._send_error_json(
+                        "Content-Type application/json olmalıdır.",
+                        HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                        code="invalid_content_type",
+                    )
+                    return False
+        return True
 
     def _read_json_body(self) -> Dict[str, Any]:
         length = int(self.headers.get("Content-Length") or "0")
@@ -224,25 +301,31 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
             raise ValueError("Geçersiz JSON gövdesi.")
         return data
 
-    def _serve_file(self, file_path: Path, cache: bool = False) -> None:
+    def _serve_file(self, file_path: Path, cache: bool = False, is_vault_file: bool = False) -> None:
         if not file_path.is_file():
             self._send_error_json("Dosya bulunamadı.", HTTPStatus.NOT_FOUND)
             return
         mime, _ = mimetypes.guess_type(str(file_path))
-        if file_path.suffix.lower() == ".svg":
+        suffix = file_path.suffix.lower()
+        if suffix == ".svg":
             mime = "image/svg+xml"
-        elif file_path.suffix.lower() == ".webp":
+        elif suffix == ".webp":
             mime = "image/webp"
-        elif file_path.suffix.lower() == ".js":
+        elif suffix == ".js":
             mime = "application/javascript; charset=utf-8"
-        elif file_path.suffix.lower() == ".css":
+        elif suffix == ".css":
             mime = "text/css; charset=utf-8"
-        elif file_path.suffix.lower() == ".html":
+        elif suffix == ".html":
             mime = "text/html; charset=utf-8"
         content = file_path.read_bytes()
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", mime or "application/octet-stream")
         self.send_header("Content-Length", str(len(content)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if is_vault_file and suffix == ".svg":
+            self.send_header("Content-Security-Policy", "sandbox")
+            safe_name = re.sub(r'[^A-Za-z0-9._-]', '_', file_path.name)
+            self.send_header("Content-Disposition", f'attachment; filename="{safe_name}"')
         self.send_header("Cache-Control", "public, max-age=3600" if cache else "no-store, no-cache, must-revalidate, max-age=0")
         self.end_headers()
         self.wfile.write(content)
@@ -291,12 +374,12 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
                 vault_dir = config_store.get_vault_dir()
                 # /vault-files/_notes/<id>/images/<filename>
                 if len(parts) == 4 and parts[0] == "_notes" and parts[2] == "images":
-                    ndir = storage._note_dir(vault_dir, parts[1])
+                    ndir = storage.get_note_dir(vault_dir, parts[1])
                     target = (ndir / "images" / Path(parts[3]).name).resolve()
                     if (ndir / "images").resolve() not in target.parents:
                         self._send_error_json("Yasak yol.", HTTPStatus.FORBIDDEN)
                         return
-                    self._serve_file(target)
+                    self._serve_file(target, is_vault_file=True)
                     return
                 # /vault-files/_boards/images/<filename>
                 if len(parts) == 3 and parts[0] == "_boards" and parts[1] == "images":
@@ -305,7 +388,7 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
                     if bimg not in target.parents:
                         self._send_error_json("Yasak yol.", HTTPStatus.FORBIDDEN)
                         return
-                    self._serve_file(target)
+                    self._serve_file(target, is_vault_file=True)
                     return
                 # /vault-files/<key>/images/<filename>
                 if len(parts) != 3 or parts[1] != "images":
@@ -317,7 +400,7 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
                 if (tdir / "images").resolve() not in target.parents:
                     self._send_error_json("Yasak yol.", HTTPStatus.FORBIDDEN)
                     return
-                self._serve_file(target)
+                self._serve_file(target, is_vault_file=True)
                 return
 
             if path == "/api/health":
@@ -400,6 +483,8 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
             self._send_error_json(f"Sunucu hatası: {exc}", HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def do_POST(self) -> None:
+        if not self._check_csrf(require_json=True):
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(parsed.path)
 
@@ -419,7 +504,7 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
                     return
                 cfg = config_store.load_config()
                 items = list(cfg.get("saved_filters") or [])
-                fid = f"flt_{storage._sanitize_slug(name, 'filtre')}_{len(items) + 1}"
+                fid = f"flt_{storage.sanitize_slug(name, 'filtre')}_{uuid.uuid4().hex[:8]}"
                 item = {
                     "id": fid,
                     "name": name,
@@ -606,6 +691,8 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
             self._send_error_json(f"Sunucu hatası: {exc}", HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def do_PUT(self) -> None:
+        if not self._check_csrf(require_json=True):
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(parsed.path)
 
@@ -614,6 +701,9 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
 
             if path.startswith("/api/filters/"):
                 fid = path[len("/api/filters/"):].strip("/")
+                if "/" in fid or not fid:
+                    self._send_error_json("Endpoint bulunamadı.", HTTPStatus.NOT_FOUND)
+                    return
                 cfg = config_store.load_config()
                 items = list(cfg.get("saved_filters") or [])
                 found = None
@@ -639,6 +729,9 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
 
             if path.startswith("/api/notes/"):
                 note_id = path[len("/api/notes/"):].strip("/")
+                if "/" in note_id or not note_id:
+                    self._send_error_json("Endpoint bulunamadı.", HTTPStatus.NOT_FOUND)
+                    return
                 vault_dir = config_store.get_vault_dir()
                 note = storage.update_note(vault_dir, note_id, body)
                 self._send_json({"note": note})
@@ -646,6 +739,9 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
 
             if path.startswith("/api/boards/"):
                 board_id = path[len("/api/boards/"):].strip("/")
+                if "/" in board_id or not board_id:
+                    self._send_error_json("Endpoint bulunamadı.", HTTPStatus.NOT_FOUND)
+                    return
                 vault_dir = config_store.get_vault_dir()
                 board = storage.save_board(vault_dir, board_id, body)
                 self._send_json({"board": board})
@@ -722,6 +818,9 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
             # PUT /api/tasks/<key>
             if path.startswith("/api/tasks/"):
                 key = path[len("/api/tasks/"):].strip("/")
+                if "/" in key or not key:
+                    self._send_error_json("Endpoint bulunamadı.", HTTPStatus.NOT_FOUND)
+                    return
                 vault_dir = config_store.get_vault_dir()
                 task = storage.update_task(vault_dir, key, body)
                 self._send_json({"task": task})
@@ -738,14 +837,23 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
             self._send_error_json(f"Sunucu hatası: {exc}", HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def do_DELETE(self) -> None:
+        if not self._check_csrf(require_json=False):
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(parsed.path)
 
         try:
             if path.startswith("/api/filters/"):
                 fid = path[len("/api/filters/"):].strip("/")
+                if "/" in fid or not fid:
+                    self._send_error_json("Endpoint bulunamadı.", HTTPStatus.NOT_FOUND)
+                    return
                 cfg = config_store.load_config()
-                items = [it for it in (cfg.get("saved_filters") or []) if it.get("id") != fid]
+                existing_items = list(cfg.get("saved_filters") or [])
+                items = [it for it in existing_items if it.get("id") != fid]
+                if len(items) == len(existing_items):
+                    self._send_error_json("Filtre bulunamadı.", HTTPStatus.NOT_FOUND)
+                    return
                 cfg["saved_filters"] = items
                 config_store.save_config(cfg)
                 self._send_json({"ok": True, "filters": items})
@@ -753,6 +861,9 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
 
             if path.startswith("/api/notes/"):
                 note_id = path[len("/api/notes/"):].strip("/")
+                if "/" in note_id or not note_id:
+                    self._send_error_json("Endpoint bulunamadı.", HTTPStatus.NOT_FOUND)
+                    return
                 vault_dir = config_store.get_vault_dir()
                 storage.delete_note(vault_dir, note_id)
                 self._send_json({"ok": True})
@@ -760,6 +871,9 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
 
             if path.startswith("/api/boards/"):
                 board_id = path[len("/api/boards/"):].strip("/")
+                if "/" in board_id or not board_id:
+                    self._send_error_json("Endpoint bulunamadı.", HTTPStatus.NOT_FOUND)
+                    return
                 vault_dir = config_store.get_vault_dir()
                 storage.delete_board(vault_dir, board_id)
                 self._send_json({"ok": True})
@@ -777,6 +891,9 @@ class JiraNoteHandler(BaseHTTPRequestHandler):
             # DELETE /api/tasks/<key>
             if path.startswith("/api/tasks/"):
                 key = path[len("/api/tasks/"):].strip("/")
+                if "/" in key or not key:
+                    self._send_error_json("Endpoint bulunamadı.", HTTPStatus.NOT_FOUND)
+                    return
                 vault_dir = config_store.get_vault_dir()
                 storage.delete_task(vault_dir, key)
                 self._send_json({"ok": True})

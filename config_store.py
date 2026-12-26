@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Dict
 
@@ -36,9 +38,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     },
     "ui": {
         "theme": "light",
-        "left_pane_width": 320,
+        "left_pane_width": 310,
         "card_layout": "list",  # "list" | "grid"
-        "side_col_width": 270,
+        "side_col_width": 295,
     },
 }
 
@@ -53,43 +55,69 @@ def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any
     return result
 
 
+_CONFIG_LOCK = threading.RLock()
 _CONFIG_CACHE: Dict[str, Any] = {"mtime": -1.0, "data": None}
 
 
 def load_config() -> Dict[str, Any]:
-    if not CONFIG_PATH.exists():
-        cfg = json.loads(json.dumps(DEFAULT_CONFIG))
-        save_config(cfg)
-        return cfg
-    try:
-        mtime = CONFIG_PATH.stat().st_mtime
-        if _CONFIG_CACHE["data"] is not None and _CONFIG_CACHE["mtime"] == mtime:
-            return json.loads(json.dumps(_CONFIG_CACHE["data"]))
-        raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
+    with _CONFIG_LOCK:
+        if not CONFIG_PATH.exists():
+            cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+            save_config(cfg)
+            return cfg
+        try:
+            mtime = CONFIG_PATH.stat().st_mtime
+            if _CONFIG_CACHE["data"] is not None and _CONFIG_CACHE["mtime"] == mtime:
+                return json.loads(json.dumps(_CONFIG_CACHE["data"]))
+            raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raw = {}
+        except Exception:
+            mtime = -1.0
             raw = {}
-    except Exception:
-        mtime = -1.0
-        raw = {}
-    merged = _deep_merge(DEFAULT_CONFIG, raw)
-    _CONFIG_CACHE["mtime"] = mtime
-    _CONFIG_CACHE["data"] = json.loads(json.dumps(merged))
-    return merged
+        merged = _deep_merge(DEFAULT_CONFIG, raw)
+        _CONFIG_CACHE["mtime"] = mtime
+        _CONFIG_CACHE["data"] = json.loads(json.dumps(merged))
+        return merged
 
 
 def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    merged = _deep_merge(DEFAULT_CONFIG, cfg)
-    CONFIG_PATH.write_text(
-        json.dumps(merged, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    try:
-        os.chmod(CONFIG_PATH, 0o600)
-        _CONFIG_CACHE["mtime"] = CONFIG_PATH.stat().st_mtime
-    except OSError:
-        _CONFIG_CACHE["mtime"] = -1.0
-    _CONFIG_CACHE["data"] = json.loads(json.dumps(merged))
-    return merged
+    with _CONFIG_LOCK:
+        merged = _deep_merge(DEFAULT_CONFIG, cfg)
+        payload = json.dumps(merged, ensure_ascii=False, indent=2) + "\n"
+        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=str(CONFIG_PATH.parent),
+                prefix=".config.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp.write(payload)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                tmp_path = tmp.name
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp_path, CONFIG_PATH)
+            tmp_path = None
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+        try:
+            _CONFIG_CACHE["mtime"] = CONFIG_PATH.stat().st_mtime
+        except OSError:
+            _CONFIG_CACHE["mtime"] = -1.0
+        _CONFIG_CACHE["data"] = json.loads(json.dumps(merged))
+        return merged
 
 
 def get_vault_dir(cfg: Dict[str, Any] | None = None) -> Path:

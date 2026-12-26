@@ -10,12 +10,95 @@ from __future__ import annotations
 
 import base64
 import json
-import mimetypes
+import os
 import re
 import shutil
+import tempfile
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+_STORAGE_LOCK = threading.RLock()
+MAX_IMAGE_BYTES = 25 * 1024 * 1024
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Optional[str] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(path.parent),
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp.write(content)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            tmp_path = tmp.name
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Optional[str] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=str(path.parent),
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp.write(data)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            tmp_path = tmp.name
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _decode_and_validate_image(
+    data_base64: str,
+    original_filename: str = "",
+    mime_type: str = "",
+) -> Tuple[bytes, str]:
+    raw_b64 = data_base64 or ""
+    detected_mime = mime_type or ""
+    if "," in raw_b64 and raw_b64.startswith("data:"):
+        header, raw_b64 = raw_b64.split(",", 1)
+        if not detected_mime:
+            m = re.match(r"data:([^;]+)", header)
+            if m:
+                detected_mime = m.group(1)
+
+    ext = infer_image_ext(original_filename, detected_mime)
+    try:
+        binary = base64.b64decode(raw_b64, validate=False)
+    except Exception as exc:
+        raise ValueError(f"Görsel verisi çözümlenemedi: {exc}") from exc
+
+    if len(binary) == 0:
+        raise ValueError("Boş görsel yüklenemez.")
+    if len(binary) > MAX_IMAGE_BYTES:
+        raise ValueError("Görsel boyutu 25 MB sınırını aşıyor.")
+    return binary, ext
 
 SECTION_HEADERS = (
     "Talep İçeriği",
@@ -169,20 +252,62 @@ def _parse_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
     return meta, body
 
 
+_SECTION_MARKER_RE = re.compile(r"^<!--\s*jiranote:section:(.+?)\s*-->$")
+
+
 def _split_sections(body: str) -> Dict[str, str]:
     sections: Dict[str, List[str]] = {h: [] for h in SECTION_HEADERS}
-    current: Optional[str] = None
     header_set = set(SECTION_HEADERS)
+    lines = body.splitlines()
 
-    for line in body.splitlines():
-        m = re.match(r"^##\s+(.+?)\s*$", line)
-        if m and m.group(1).strip() in header_set:
-            current = m.group(1).strip()
-            continue
-        if current is not None:
-            sections[current].append(line)
+    # Prefer explicit section markers so user/Jira content containing "## Notlar" etc. never splits sections
+    has_markers = any(
+        (m := _SECTION_MARKER_RE.match(ln.strip())) and m.group(1).strip() in header_set
+        for ln in lines
+    )
+
+    current: Optional[str] = None
+    skip_next_header: Optional[str] = None
+
+    if has_markers:
+        for line in lines:
+            m = _SECTION_MARKER_RE.match(line.strip())
+            if m and m.group(1).strip() in header_set:
+                current = m.group(1).strip()
+                skip_next_header = current
+                continue
+            if skip_next_header is not None:
+                hm = re.match(r"^##\s+(.+?)\s*$", line)
+                if hm and hm.group(1).strip() == skip_next_header:
+                    skip_next_header = None
+                    continue
+                if line.strip() == "":
+                    continue
+                skip_next_header = None
+            if current is not None:
+                sections[current].append(line)
+    else:
+        for line in lines:
+            m = re.match(r"^##\s+(.+?)\s*$", line)
+            if m and m.group(1).strip() in header_set:
+                current = m.group(1).strip()
+                continue
+            if current is not None:
+                sections[current].append(line)
 
     return {k: "\n".join(v).strip() for k, v in sections.items()}
+
+
+def _escape_md_title(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("]", "\\]")
+
+
+def _unescape_md_title(text: str) -> str:
+    return text.replace("\\]", "]").replace("\\\\", "\\")
+
+
+def _escape_upd_title(text: str) -> str:
+    return text.replace("**", "∗∗").replace("—", "-").replace("\n", " ").strip()
 
 
 def _parse_updates(section_text: str) -> List[Dict[str, str]]:
@@ -203,7 +328,7 @@ def _parse_updates(section_text: str) -> List[Dict[str, str]]:
             current_item = {
                 "timestamp": m_titled.group(1).strip(),
                 "tag": (m_titled.group(2) or "İlerleme").strip(),
-                "title": m_titled.group(3).strip(),
+                "title": m_titled.group(3).strip().replace("∗∗", "**"),
                 "text": (m_titled.group(4) or "").strip(),
             }
             continue
@@ -246,15 +371,36 @@ def _parse_links(section_text: str) -> List[Dict[str, str]]:
         s = line.strip()
         if not s.startswith("- "):
             continue
+        # 1. Angle-bracketed URL: - [title](<url>) — note (safely supports parentheses in URL)
+        m_angle = re.match(
+            r"^-\s+\[((?:\\\]|[^\]])+)\]\(<([^>]+)>\)(?:\s*(?:—|--|-)\s*(.*))?$",
+            s,
+        )
+        if m_angle:
+            links.append({
+                "title": _unescape_md_title(m_angle.group(1).strip()),
+                "url": m_angle.group(2).strip(),
+                "note": (m_angle.group(3) or "").strip(),
+            })
+            continue
+        # 2. Standard link: - [title](url) — note (supports balanced parentheses in URL)
         m = re.match(
-            r"^-\s+\[([^\]]+)\]\(([^)]+)\)(?:\s*(?:—|--|-)\s*(.*))?$",
+            r"^-\s+\[((?:\\\]|[^\]])+)\]\((.+)\)(?:\s+(?:—|--|-)\s+(.*))?$",
             s,
         )
         if m:
+            raw_url = m.group(2).strip()
+            note = (m.group(3) or "").strip()
+            # If greedy (.+) swallowed ") — note", split cleanly
+            if not note:
+                split_m = re.match(r"^(.+?)\)\s+(?:—|--|-)\s+(.*)$", raw_url)
+                if split_m:
+                    raw_url = split_m.group(1).strip()
+                    note = split_m.group(2).strip()
             links.append({
-                "title": m.group(1).strip(),
-                "url": m.group(2).strip(),
-                "note": (m.group(3) or "").strip(),
+                "title": _unescape_md_title(m.group(1).strip()),
+                "url": raw_url,
+                "note": note,
             })
         else:
             # Bare URL fallback
@@ -329,14 +475,17 @@ def _serialize_task_markdown(task: Dict[str, Any]) -> str:
         "",
         f"# {task['key']} — {summary}" if summary else f"# {task['key']}",
         "",
+        "<!-- jiranote:section:Talep İçeriği -->",
         "## Talep İçeriği",
         "",
         description,
         "",
+        "<!-- jiranote:section:Notlar -->",
         "## Notlar",
         "",
         notes,
         "",
+        "<!-- jiranote:section:İş Güncellemeleri -->",
         "## İş Güncellemeleri",
         "",
     ]
@@ -345,7 +494,7 @@ def _serialize_task_markdown(task: Dict[str, Any]) -> str:
         for upd in updates:
             ts = (upd.get("timestamp") or now_display()).strip()
             tag = (upd.get("tag") or "İlerleme").strip()
-            title = (upd.get("title") or "").strip()
+            title = _escape_upd_title(upd.get("title") or "")
             raw_text = (upd.get("text") or "").strip()
             if not title and not raw_text:
                 continue
@@ -361,20 +510,21 @@ def _serialize_task_markdown(task: Dict[str, Any]) -> str:
             for extra in text_lines[1:]:
                 parts.append(f"  {extra}")
 
-    parts.extend(["", "## Linkler", ""])
+    parts.extend(["", "<!-- jiranote:section:Linkler -->", "## Linkler", ""])
     if links:
         for lnk in links:
-            title = (lnk.get("title") or lnk.get("url") or "").strip()
+            title = _escape_md_title((lnk.get("title") or lnk.get("url") or "").strip())
             url = (lnk.get("url") or "").strip()
             note = (lnk.get("note") or "").strip()
             if not url:
                 continue
+            url_md = f"<{url}>" if (")" in url or "(" in url or " " in url) else url
             if note:
-                parts.append(f"- [{title}]({url}) — {note}")
+                parts.append(f"- [{title}]({url_md}) — {note}")
             else:
-                parts.append(f"- [{title}]({url})")
+                parts.append(f"- [{title}]({url_md})")
 
-    parts.extend(["", "## Görseller", ""])
+    parts.extend(["", "<!-- jiranote:section:Görseller -->", "## Görseller", ""])
     if images:
         for img in images:
             fname = img.get("filename", "").strip()
@@ -504,21 +654,30 @@ def list_tasks(vault_dir: Path) -> List[Dict[str, Any]]:
     return tasks
 
 
-def save_task(vault_dir: Path, task: Dict[str, Any]) -> Dict[str, Any]:
-    safe_key = sanitize_key(task["key"])
-    task["key"] = safe_key
-    tdir = _task_dir(vault_dir, safe_key)
-    tdir.mkdir(parents=True, exist_ok=True)
-    (tdir / "images").mkdir(exist_ok=True)
+def save_task(
+    vault_dir: Path,
+    task: Dict[str, Any],
+    touch_updated: bool = True,
+    reload: bool = True,
+) -> Dict[str, Any]:
+    with _STORAGE_LOCK:
+        safe_key = sanitize_key(task["key"])
+        task["key"] = safe_key
+        tdir = _task_dir(vault_dir, safe_key)
+        tdir.mkdir(parents=True, exist_ok=True)
+        (tdir / "images").mkdir(exist_ok=True)
 
-    task["updated_at"] = now_iso()
-    if not task.get("created_at"):
-        task["created_at"] = task["updated_at"]
+        if touch_updated or not task.get("updated_at"):
+            task["updated_at"] = now_iso()
+        if not task.get("created_at"):
+            task["created_at"] = task["updated_at"]
 
-    md_path = tdir / f"{safe_key}.md"
-    content = _serialize_task_markdown(task)
-    md_path.write_text(content, encoding="utf-8")
-    return load_task(vault_dir, safe_key) or task
+        md_path = tdir / f"{safe_key}.md"
+        content = _serialize_task_markdown(task)
+        _atomic_write_text(md_path, content)
+        if reload:
+            return load_task(vault_dir, safe_key) or task
+        return task
 
 
 def next_local_key(vault_dir: Path, prefix: str = "LOCAL") -> str:
@@ -533,62 +692,67 @@ def next_local_key(vault_dir: Path, prefix: str = "LOCAL") -> str:
 
 
 def create_local_task(vault_dir: Path, payload: Dict[str, Any]) -> Dict[str, Any]:
-    raw_key = (payload.get("key") or "").strip()
-    key = sanitize_key(raw_key) if raw_key else next_local_key(vault_dir)
-    if _task_dir(vault_dir, key).exists():
-        raise FileExistsError(f"'{key}' anahtarlı kart zaten mevcut.")
+    with _STORAGE_LOCK:
+        raw_key = (payload.get("key") or "").strip()
+        key = sanitize_key(raw_key) if raw_key else next_local_key(vault_dir)
+        if _task_dir(vault_dir, key).exists():
+            raise FileExistsError(f"'{key}' anahtarlı kart zaten mevcut.")
 
-    existing = list_tasks(vault_dir)
-    labels = payload.get("labels") or []
-    if isinstance(labels, str):
-        labels = [x.strip() for x in labels.split(",") if x.strip()]
+        existing = list_tasks(vault_dir)
+        labels = payload.get("labels") or []
+        if isinstance(labels, str):
+            labels = [x.strip() for x in labels.split(",") if x.strip()]
 
-    status = (payload.get("status") or "To Do").strip()
-    status_category = infer_status_category(status)
+        status = (payload.get("status") or "To Do").strip()
+        status_category = infer_status_category(status)
 
-    task = {
-        "key": key,
-        "summary": (payload.get("summary") or "Başlıksız Görev").strip(),
-        "status": status,
-        "status_category": status_category,
-        "priority": (payload.get("priority") or "Medium").strip(),
-        "issue_type": (payload.get("issue_type") or "Task").strip(),
-        "assignee": (payload.get("assignee") or "").strip(),
-        "reporter": (payload.get("reporter") or "Lokal").strip(),
-        "sprint": (payload.get("sprint") or "").strip(),
-        "labels": labels,
-        "source": "local",
-        "jira_url": "",
-        "is_demo": False,
-        "order": len(existing),
-        "created_at": now_iso(),
-        "updated_at": now_iso(),
-        "synced_at": "",
-        "description": (payload.get("description") or "").strip(),
-        "notes": (payload.get("notes") or "").strip(),
-        "updates": [],
-        "links": [],
-        "images": [],
-    }
-    saved = save_task(vault_dir, task)
-
-    # Place at requested 1-indexed position ("top", "bottom", or integer 1..N)
-    raw_pos = payload.get("position")
-    ordered_keys = [t["key"] for t in existing]
-    if raw_pos is None or str(raw_pos).strip() == "" or str(raw_pos).strip().lower() == "top":
-        insert_idx = 0
-    elif str(raw_pos).strip().lower() == "bottom":
-        insert_idx = len(ordered_keys)
-    else:
-        try:
-            pos_int = int(raw_pos)
-            insert_idx = max(0, min(len(ordered_keys), pos_int - 1))
-        except (TypeError, ValueError):
+        raw_pos = payload.get("position")
+        ordered_keys = [t["key"] for t in existing]
+        if raw_pos is None or str(raw_pos).strip() == "" or str(raw_pos).strip().lower() == "top":
             insert_idx = 0
+        elif str(raw_pos).strip().lower() == "bottom":
+            insert_idx = len(ordered_keys)
+        else:
+            try:
+                pos_int = int(raw_pos)
+                insert_idx = max(0, min(len(ordered_keys), pos_int - 1))
+            except (TypeError, ValueError):
+                insert_idx = 0
 
-    ordered_keys.insert(insert_idx, saved["key"])
-    reorder_tasks(vault_dir, ordered_keys)
-    return load_task(vault_dir, saved["key"]) or saved
+        now_ts = now_iso()
+        task = {
+            "key": key,
+            "summary": (payload.get("summary") or "Başlıksız Görev").strip(),
+            "status": status,
+            "status_category": status_category,
+            "priority": (payload.get("priority") or "Medium").strip(),
+            "issue_type": (payload.get("issue_type") or "Task").strip(),
+            "assignee": (payload.get("assignee") or "").strip(),
+            "reporter": (payload.get("reporter") or "Lokal").strip(),
+            "sprint": (payload.get("sprint") or "").strip(),
+            "labels": labels,
+            "source": "local",
+            "jira_url": "",
+            "is_demo": False,
+            "order": insert_idx,
+            "created_at": now_ts,
+            "updated_at": now_ts,
+            "synced_at": "",
+            "description": (payload.get("description") or "").strip(),
+            "notes": (payload.get("notes") or "").strip(),
+            "updates": [],
+            "links": [],
+            "images": [],
+        }
+
+        # Shift only existing tasks at or after insert_idx without modifying their updated_at
+        for idx, ex in enumerate(existing):
+            new_order = idx if idx < insert_idx else idx + 1
+            if ex.get("order") != new_order:
+                ex["order"] = new_order
+                save_task(vault_dir, ex, touch_updated=False, reload=False)
+
+        return save_task(vault_dir, task, touch_updated=False, reload=True)
 
 
 def infer_status_category(status: str) -> str:
@@ -663,27 +827,28 @@ def delete_task(vault_dir: Path, key: str) -> None:
 
 
 def reorder_tasks(vault_dir: Path, ordered_keys: List[str]) -> List[Dict[str, Any]]:
-    tasks_by_key = {t["key"]: t for t in list_tasks(vault_dir)}
-    order_idx = 0
-    seen = set()
+    with _STORAGE_LOCK:
+        tasks_by_key = {t["key"]: t for t in list_tasks(vault_dir)}
+        order_idx = 0
+        seen = set()
 
-    for raw_k in ordered_keys:
-        if raw_k in tasks_by_key and raw_k not in seen:
-            task = tasks_by_key[raw_k]
-            if task.get("order") != order_idx:
-                task["order"] = order_idx
-                save_task(vault_dir, task)
-            seen.add(raw_k)
-            order_idx += 1
+        for raw_k in ordered_keys:
+            if raw_k in tasks_by_key and raw_k not in seen:
+                task = tasks_by_key[raw_k]
+                if task.get("order") != order_idx:
+                    task["order"] = order_idx
+                    save_task(vault_dir, task, touch_updated=False, reload=False)
+                seen.add(raw_k)
+                order_idx += 1
 
-    for k, task in tasks_by_key.items():
-        if k not in seen:
-            if task.get("order") != order_idx:
-                task["order"] = order_idx
-                save_task(vault_dir, task)
-            order_idx += 1
+        for k, task in tasks_by_key.items():
+            if k not in seen:
+                if task.get("order") != order_idx:
+                    task["order"] = order_idx
+                    save_task(vault_dir, task, touch_updated=False, reload=False)
+                order_idx += 1
 
-    return list_tasks(vault_dir)
+        return list_tasks(vault_dir)
 
 
 def save_task_image(
@@ -697,68 +862,51 @@ def save_task_image(
     overwrite: bool = False,
     append_to_notes: bool = False,
 ) -> Dict[str, Any]:
-    task = load_task(vault_dir, key)
-    if not task:
-        raise FileNotFoundError(f"'{key}' bulunamadı.")
+    with _STORAGE_LOCK:
+        task = load_task(vault_dir, key)
+        if not task:
+            raise FileNotFoundError(f"'{key}' bulunamadı.")
 
-    stem = sanitize_image_stem(custom_name)
-    ext = infer_image_ext(original_filename, mime_type)
-    filename = f"{stem}{ext}"
+        stem = sanitize_image_stem(custom_name)
+        binary, ext = _decode_and_validate_image(data_base64, original_filename, mime_type)
+        filename = f"{stem}{ext}"
 
-    tdir = _task_dir(vault_dir, key)
-    images_dir = tdir / "images"
-    images_dir.mkdir(parents=True, exist_ok=True)
-    target = images_dir / filename
+        tdir = _task_dir(vault_dir, key)
+        images_dir = tdir / "images"
+        images_dir.mkdir(parents=True, exist_ok=True)
+        target = images_dir / filename
 
-    if target.exists() and not overwrite:
-        raise FileExistsError(
-            f"'{filename}' isimli görsel zaten var. Lütfen farklı bir isim verin veya üzerine yazmayı onaylayın."
-        )
+        if target.exists() and not overwrite:
+            raise FileExistsError(
+                f"'{filename}' isimli görsel zaten var. Lütfen farklı bir isim verin veya üzerine yazmayı onaylayın."
+            )
 
-    raw_b64 = data_base64
-    if "," in raw_b64 and raw_b64.startswith("data:"):
-        header, raw_b64 = raw_b64.split(",", 1)
-        if not mime_type:
-            m = re.match(r"data:([^;]+)", header)
-            if m:
-                mime_type = m.group(1)
+        _atomic_write_bytes(target, binary)
 
-    try:
-        binary = base64.b64decode(raw_b64)
-    except Exception as exc:
-        raise ValueError(f"Görsel verisi çözümlenemedi: {exc}") from exc
-
-    if len(binary) == 0:
-        raise ValueError("Boş görsel yüklenemez.")
-    if len(binary) > 25 * 1024 * 1024:
-        raise ValueError("Görsel boyutu 25 MB sınırını aşıyor.")
-
-    target.write_bytes(binary)
-
-    display_caption = (caption or custom_name).strip() or stem
-    images = [img for img in task.get("images", []) if img["filename"] != filename]
-    images.append({
-        "filename": filename,
-        "caption": display_caption,
-    })
-    task["images"] = images
-
-    if append_to_notes:
-        md_embed = f"![{display_caption}](./images/{filename})"
-        existing_notes = (task.get("notes") or "").rstrip()
-        task["notes"] = f"{existing_notes}\n\n{md_embed}" if existing_notes else md_embed
-
-    updated_task = save_task(vault_dir, task)
-    saved_img = next(
-        (img for img in updated_task["images"] if img["filename"] == filename),
-        {
+        display_caption = (caption or custom_name).strip() or stem
+        images = [img for img in task.get("images", []) if img["filename"] != filename]
+        images.append({
             "filename": filename,
             "caption": display_caption,
-            "url": f"/vault-files/{task['key']}/images/{filename}",
-            "markdown": f"![{display_caption}](./images/{filename})",
-        },
-    )
-    return {"task": updated_task, "image": saved_img}
+        })
+        task["images"] = images
+
+        if append_to_notes:
+            md_embed = f"![{display_caption}](./images/{filename})"
+            existing_notes = (task.get("notes") or "").rstrip()
+            task["notes"] = f"{existing_notes}\n\n{md_embed}" if existing_notes else md_embed
+
+        updated_task = save_task(vault_dir, task)
+        saved_img = next(
+            (img for img in updated_task["images"] if img["filename"] == filename),
+            {
+                "filename": filename,
+                "caption": display_caption,
+                "url": f"/vault-files/{task['key']}/images/{filename}",
+                "markdown": f"![{display_caption}](./images/{filename})",
+            },
+        )
+        return {"task": updated_task, "image": saved_img}
 
 
 def rename_task_image(
@@ -808,20 +956,40 @@ def rename_task_image(
 
 
 def delete_task_image(vault_dir: Path, key: str, filename: str) -> Dict[str, Any]:
-    task = load_task(vault_dir, key)
-    if not task:
-        raise FileNotFoundError(f"'{key}' bulunamadı.")
+    with _STORAGE_LOCK:
+        task = load_task(vault_dir, key)
+        if not task:
+            raise FileNotFoundError(f"'{key}' bulunamadı.")
 
-    tdir = _task_dir(vault_dir, key)
-    images_dir = tdir / "images"
-    target = (images_dir / Path(filename).name).resolve()
-    if target.is_file() and images_dir.resolve() in target.parents:
-        target.unlink()
+        clean_name = Path(filename).name
+        tdir = _task_dir(vault_dir, key)
+        images_dir = tdir / "images"
+        target = (images_dir / clean_name).resolve()
+        if target.is_file() and images_dir.resolve() in target.parents:
+            target.unlink()
 
-    task["images"] = [
-        img for img in task.get("images", []) if img["filename"] != Path(filename).name
-    ]
-    return save_task(vault_dir, task)
+        task["images"] = [
+            img for img in task.get("images", []) if img["filename"] != clean_name
+        ]
+        # Clean dangling image references from notes so broken images don't remain
+        if task.get("notes"):
+            esc = re.escape(clean_name)
+            notes = task["notes"]
+            notes = re.sub(
+                rf"<figure\b[^>]*>(?:(?!</figure>).)*?(?:\./)?images/{esc}(?:(?!</figure>).)*?</figure>",
+                "",
+                notes,
+                flags=re.IGNORECASE | re.DOTALL,
+            )
+            notes = re.sub(
+                rf"<img\b[^>]*src=[\"'][^\"']*(?:\./)?images/{esc}[^\"']*[\"'][^>]*>",
+                "",
+                notes,
+                flags=re.IGNORECASE,
+            )
+            notes = re.sub(rf"!\[[^\]]*\]\(\.?/?images/{esc}\)", "", notes)
+            task["notes"] = notes.strip()
+        return save_task(vault_dir, task)
 
 
 def upsert_jira_tasks(vault_dir: Path, jira_items: List[Dict[str, Any]]) -> Dict[str, int]:
@@ -894,7 +1062,7 @@ def seed_demo_tasks(vault_dir: Path) -> int:
             "status_category": "indeterminate",
             "priority": "High",
             "issue_type": "Bug",
-            "assignee": "Arif",
+            "assignee": "",
             "reporter": "Ayşe Yılmaz",
             "sprint": "Sprint 24",
             "labels": ["payments", "backend", "urgent"],
@@ -949,7 +1117,7 @@ def seed_demo_tasks(vault_dir: Path) -> int:
             "status_category": "new",
             "priority": "Medium",
             "issue_type": "Story",
-            "assignee": "Arif",
+            "assignee": "",
             "reporter": "Mehmet Demir",
             "sprint": "Sprint 24",
             "labels": ["performance", "reporting"],
@@ -989,7 +1157,7 @@ def seed_demo_tasks(vault_dir: Path) -> int:
             "status_category": "indeterminate",
             "priority": "Low",
             "issue_type": "Task",
-            "assignee": "Arif",
+            "assignee": "",
             "reporter": "Lokal",
             "sprint": "Kişisel",
             "labels": ["lokal", "planlama"],
@@ -1047,7 +1215,7 @@ def _notes_root(vault_dir: Path) -> Path:
     return root
 
 
-def _sanitize_slug(raw: str, fallback_prefix: str = "not") -> str:
+def sanitize_slug(raw: str, fallback_prefix: str = "not") -> str:
     s = raw.strip().translate(TR_CHAR_MAP).lower()
     s = re.sub(r"[^a-z0-9_-]+", "-", s)
     s = re.sub(r"-{2,}", "-", s).strip("-_")
@@ -1056,13 +1224,19 @@ def _sanitize_slug(raw: str, fallback_prefix: str = "not") -> str:
     return s[:64]
 
 
-def _note_dir(vault_dir: Path, note_id: str) -> Path:
-    safe_id = _sanitize_slug(note_id, "not")
+_sanitize_slug = sanitize_slug
+
+
+def get_note_dir(vault_dir: Path, note_id: str) -> Path:
+    safe_id = sanitize_slug(note_id, "not")
     root = _notes_root(vault_dir).resolve()
     target = (root / safe_id).resolve()
     if root not in target.parents:
         raise ValueError("Geçersiz not klasörü.")
     return target
+
+
+_note_dir = get_note_dir
 
 
 def _serialize_general_note(note: Dict[str, Any]) -> str:
@@ -1125,7 +1299,6 @@ def list_notes(vault_dir: Path) -> List[Dict[str, Any]]:
         n = load_note(vault_dir, entry.name)
         if n:
             notes.append(n)
-    notes.sort(key=lambda n: (0 if n.get("pinned") else 1, n.get("updated_at", "")), reverse=False)
     # Pinned first, then newest updated_at first
     notes.sort(key=lambda n: n.get("updated_at", ""), reverse=True)
     notes.sort(key=lambda n: 0 if n.get("pinned") else 1)
@@ -1133,16 +1306,17 @@ def list_notes(vault_dir: Path) -> List[Dict[str, Any]]:
 
 
 def save_note(vault_dir: Path, note: Dict[str, Any]) -> Dict[str, Any]:
-    ndir = _note_dir(vault_dir, note["id"])
-    ndir.mkdir(parents=True, exist_ok=True)
-    (ndir / "images").mkdir(exist_ok=True)
-    note["id"] = ndir.name
-    note["updated_at"] = now_iso()
-    if not note.get("created_at"):
-        note["created_at"] = note["updated_at"]
-    md_path = ndir / f"{ndir.name}.md"
-    md_path.write_text(_serialize_general_note(note), encoding="utf-8")
-    return load_note(vault_dir, ndir.name) or note
+    with _STORAGE_LOCK:
+        ndir = get_note_dir(vault_dir, note["id"])
+        ndir.mkdir(parents=True, exist_ok=True)
+        (ndir / "images").mkdir(exist_ok=True)
+        note["id"] = ndir.name
+        note["updated_at"] = now_iso()
+        if not note.get("created_at"):
+            note["created_at"] = note["updated_at"]
+        md_path = ndir / f"{ndir.name}.md"
+        _atomic_write_text(md_path, _serialize_general_note(note))
+        return load_note(vault_dir, ndir.name) or note
 
 
 def create_note(vault_dir: Path, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1192,33 +1366,30 @@ def save_note_image(
     caption: str = "",
     overwrite: bool = False,
 ) -> Dict[str, Any]:
-    note = load_note(vault_dir, note_id)
-    if not note:
-        raise FileNotFoundError("Not bulunamadı.")
-    stem = sanitize_image_stem(custom_name)
-    ext = infer_image_ext(original_filename, mime_type)
-    filename = f"{stem}{ext}"
+    with _STORAGE_LOCK:
+        note = load_note(vault_dir, note_id)
+        if not note:
+            raise FileNotFoundError("Not bulunamadı.")
+        stem = sanitize_image_stem(custom_name)
+        binary, ext = _decode_and_validate_image(data_base64, original_filename, mime_type)
+        filename = f"{stem}{ext}"
 
-    ndir = _note_dir(vault_dir, note_id)
-    images_dir = ndir / "images"
-    images_dir.mkdir(parents=True, exist_ok=True)
-    target = images_dir / filename
-    if target.exists() and not overwrite:
-        raise FileExistsError(f"'{filename}' zaten mevcut. Farklı bir isim seçin veya üzerine yazmayı onaylayın.")
+        ndir = get_note_dir(vault_dir, note_id)
+        images_dir = ndir / "images"
+        images_dir.mkdir(parents=True, exist_ok=True)
+        target = images_dir / filename
+        if target.exists() and not overwrite:
+            raise FileExistsError(f"'{filename}' zaten mevcut. Farklı bir isim seçin veya üzerine yazmayı onaylayın.")
 
-    raw_b64 = data_base64.split(",", 1)[1] if ("," in data_base64 and data_base64.startswith("data:")) else data_base64
-    binary = base64.b64decode(raw_b64)
-    if not binary:
-        raise ValueError("Boş görsel yüklenemez.")
-    target.write_bytes(binary)
-    return {
-        "image": {
-            "filename": filename,
-            "caption": (caption or custom_name).strip() or stem,
-            "url": f"/vault-files/_notes/{note['id']}/images/{filename}",
-            "rel_path": f"./images/{filename}",
+        _atomic_write_bytes(target, binary)
+        return {
+            "image": {
+                "filename": filename,
+                "caption": (caption or custom_name).strip() or stem,
+                "url": f"/vault-files/_notes/{note['id']}/images/{filename}",
+                "rel_path": f"./images/{filename}",
+            }
         }
-    }
 
 
 def ensure_default_general_note(vault_dir: Path) -> None:
@@ -1299,42 +1470,45 @@ def list_boards(vault_dir: Path) -> List[Dict[str, Any]]:
 
 
 def create_board(vault_dir: Path, payload: Dict[str, Any]) -> Dict[str, Any]:
-    title = (payload.get("title") or "Yeni Whiteboard").strip()
-    base = _sanitize_slug(payload.get("id") or title, "tahta")
-    slug = base
-    idx = 2
-    while (_boards_root(vault_dir) / f"{slug}.json").exists():
-        slug = f"{base}-{idx}"
-        idx += 1
-    board = {
-        "id": slug,
-        "title": title,
-        "created_at": now_iso(),
-        "updated_at": now_iso(),
-        "viewport": {"x": 0, "y": 0, "zoom": 1},
-        "elements": payload.get("elements") or [],
-    }
-    _board_path(vault_dir, slug).write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
-    return board
+    with _STORAGE_LOCK:
+        title = (payload.get("title") or "Yeni Whiteboard").strip()
+        base = sanitize_slug(payload.get("id") or title, "tahta")
+        slug = base
+        idx = 2
+        while (_boards_root(vault_dir) / f"{slug}.json").exists():
+            slug = f"{base}-{idx}"
+            idx += 1
+        board = {
+            "id": slug,
+            "title": title,
+            "created_at": now_iso(),
+            "updated_at": now_iso(),
+            "viewport": {"x": 0, "y": 0, "zoom": 1},
+            "elements": payload.get("elements") or [],
+        }
+        _atomic_write_text(_board_path(vault_dir, slug), json.dumps(board, ensure_ascii=False, indent=2))
+        return board
 
 
 def save_board(vault_dir: Path, board_id: str, patch: Dict[str, Any]) -> Dict[str, Any]:
-    board = load_board(vault_dir, board_id)
-    if not board:
-        raise FileNotFoundError("Whiteboard bulunamadı.")
-    for field in ("title", "elements", "viewport"):
-        if field in patch:
-            board[field] = patch[field]
-    board["updated_at"] = now_iso()
-    _board_path(vault_dir, board["id"]).write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
-    return board
+    with _STORAGE_LOCK:
+        board = load_board(vault_dir, board_id)
+        if not board:
+            raise FileNotFoundError("Whiteboard bulunamadı.")
+        for field in ("title", "elements", "viewport"):
+            if field in patch:
+                board[field] = patch[field]
+        board["updated_at"] = now_iso()
+        _atomic_write_text(_board_path(vault_dir, board["id"]), json.dumps(board, ensure_ascii=False, indent=2))
+        return board
 
 
 def delete_board(vault_dir: Path, board_id: str) -> None:
-    path = _board_path(vault_dir, board_id)
-    if not path.is_file():
-        raise FileNotFoundError("Whiteboard bulunamadı.")
-    path.unlink()
+    with _STORAGE_LOCK:
+        path = _board_path(vault_dir, board_id)
+        if not path.is_file():
+            raise FileNotFoundError("Whiteboard bulunamadı.")
+        path.unlink()
 
 
 def save_board_image(
@@ -1345,25 +1519,22 @@ def save_board_image(
     mime_type: str = "",
     overwrite: bool = False,
 ) -> Dict[str, Any]:
-    stem = sanitize_image_stem(custom_name)
-    ext = infer_image_ext(original_filename, mime_type)
-    filename = f"{stem}{ext}"
-    images_dir = _boards_root(vault_dir) / "images"
-    images_dir.mkdir(parents=True, exist_ok=True)
-    target = images_dir / filename
-    if target.exists() and not overwrite:
-        raise FileExistsError(f"'{filename}' zaten mevcut. Farklı bir isim verin veya üzerine yazmayı onaylayın.")
-    raw_b64 = data_base64.split(",", 1)[1] if ("," in data_base64 and data_base64.startswith("data:")) else data_base64
-    binary = base64.b64decode(raw_b64)
-    if not binary:
-        raise ValueError("Boş görsel yüklenemez.")
-    target.write_bytes(binary)
-    return {
-        "image": {
-            "filename": filename,
-            "url": f"/vault-files/_boards/images/{filename}",
+    with _STORAGE_LOCK:
+        stem = sanitize_image_stem(custom_name)
+        binary, ext = _decode_and_validate_image(data_base64, original_filename, mime_type)
+        filename = f"{stem}{ext}"
+        images_dir = _boards_root(vault_dir) / "images"
+        images_dir.mkdir(parents=True, exist_ok=True)
+        target = images_dir / filename
+        if target.exists() and not overwrite:
+            raise FileExistsError(f"'{filename}' zaten mevcut. Farklı bir isim verin veya üzerine yazmayı onaylayın.")
+        _atomic_write_bytes(target, binary)
+        return {
+            "image": {
+                "filename": filename,
+                "url": f"/vault-files/_boards/images/{filename}",
+            }
         }
-    }
 
 
 def ensure_default_board(vault_dir: Path) -> None:

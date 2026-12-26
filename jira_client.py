@@ -12,11 +12,15 @@ import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 
 class JiraError(RuntimeError):
     """User-friendly Jira API error."""
+
+    def __init__(self, message: str, status_code: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def _build_ssl_context(verify_ssl: bool) -> ssl.SSLContext:
@@ -97,15 +101,20 @@ def _http_json(
 
         if exc.code == 401:
             raise JiraError(
-                f"Kimlik doğrulama hatası (401). Token / kullanıcı bilgilerini ve Auth yöntemini (Bearer vs Basic) kontrol edin. {detail}".strip()
+                f"Kimlik doğrulama hatası (401). Token / kullanıcı bilgilerini ve Auth yöntemini (Bearer vs Basic) kontrol edin. {detail}".strip(),
+                status_code=401,
             ) from exc
         if exc.code == 403:
-            raise JiraError(f"Yetki hatası (403): {detail or 'Bu işlem için izniniz yok.'}") from exc
+            raise JiraError(
+                f"Yetki hatası (403): {detail or 'Bu işlem için izniniz yok.'}",
+                status_code=403,
+            ) from exc
         if exc.code == 404:
             raise JiraError(
-                f"Endpoint bulunamadı (404): {url}. Jira URL ve ortam türünü (Cloud vs Server/DC) kontrol edin."
+                f"Endpoint bulunamadı (404): {url}. Jira URL ve ortam türünü (Cloud vs Server/DC) kontrol edin.",
+                status_code=404,
             ) from exc
-        raise JiraError(f"Jira HTTP {exc.code} hatası: {detail or exc.reason}") from exc
+        raise JiraError(f"Jira HTTP {exc.code} hatası: {detail or exc.reason}", status_code=exc.code) from exc
     except urllib.error.URLError as exc:
         reason = str(exc.reason)
         if "CERTIFICATE_VERIFY_FAILED" in reason:
@@ -248,29 +257,62 @@ def _adf_to_markdown(node: Any, list_indent: int = 0) -> str:
 
 
 def _jira_wiki_to_markdown(text: str) -> str:
-    """Light conversion of Jira Server/DC wiki markup to clean Markdown."""
+    """Convert Jira Server/DC wiki markup to clean Markdown while preserving code blocks."""
     if not text:
         return ""
     s = text.replace("\r\n", "\n")
-    # {code:lang}...{code}
+
+    code_blocks: List[str] = []
+
+    def _stash_code(md_block: str) -> str:
+        idx = len(code_blocks)
+        code_blocks.append(md_block)
+        return f"\x00CODEBLOCK{idx}\x00"
+
+    # {code:lang}...{code} and {noformat}...{noformat}
     s = re.sub(
         r"\{code(?::([a-zA-Z0-9_+-]+))?\}\n?(.*?)\{code\}",
-        lambda m: f"```{m.group(1) or ''}\n{m.group(2).strip()}\n```",
+        lambda m: _stash_code(f"```{m.group(1) or ''}\n{m.group(2).strip()}\n```"),
         s,
         flags=re.DOTALL,
     )
     s = re.sub(
         r"\{noformat\}\n?(.*?)\{noformat\}",
-        lambda m: f"```\n{m.group(1).strip()}\n```",
+        lambda m: _stash_code(f"```\n{m.group(1).strip()}\n```"),
         s,
         flags=re.DOTALL,
     )
+    # Inline monospace {{code}}
+    s = re.sub(r"\{\{([^}]+)\}\}", lambda m: _stash_code(f"`{m.group(1)}`"), s)
+    # Bullet & numbered lists (* / ** and # / ##) BEFORE headings so converted #### isn't matched as #
+    s = re.sub(
+        r"^(\*{1,4})\s+(.*)$",
+        lambda m: "  " * (len(m.group(1)) - 1) + "- " + m.group(2),
+        s,
+        flags=re.MULTILINE,
+    )
+    s = re.sub(
+        r"^(#{1,4})\s+(?!#)(.*)$",
+        lambda m: "  " * (len(m.group(1)) - 1) + "1. " + m.group(2),
+        s,
+        flags=re.MULTILINE,
+    )
     # Headings h1. .. h6.
-    s = re.sub(r"^h([1-6])\.\s+(.*)$", lambda m: "#" * min(6, int(m.group(1)) + 2) + " " + m.group(2), s, flags=re.MULTILINE)
+    s = re.sub(
+        r"^h([1-6])\.\s+(.*)$",
+        lambda m: "#" * min(6, int(m.group(1)) + 2) + " " + m.group(2),
+        s,
+        flags=re.MULTILINE,
+    )
     # Links [label|url]
     s = re.sub(r"\[([^|\]]+)\|(https?://[^\]]+)\]", r"[\1](\2)", s)
-    # Inline monospace {{code}}
-    s = re.sub(r"\{\{([^}]+)\}\}", r"`\1`", s)
+    # Bold *text*, italic _text_, strikethrough -text-
+    s = re.sub(r"(?<!\w)\*([^\s*][^*]*?[^\s*]|[^\s*])\*(?!\w)", r"**\1**", s)
+    s = re.sub(r"(?<!\w)_([^\s_][^_]*?[^\s_]|[^\s_])_(?!\w)", r"*\1*", s)
+    s = re.sub(r"(?<!\w)-([^\s-][^-]*?[^\s-])-(?!\w)", r"~~\1~~", s)
+
+    for idx, block in enumerate(code_blocks):
+        s = s.replace(f"\x00CODEBLOCK{idx}\x00", block)
     return s.strip()
 
 
@@ -407,12 +449,13 @@ def fetch_issues(jira_cfg: Dict[str, Any], jql_override: Optional[str] = None) -
         jql = "assignee = currentUser() ORDER BY updated DESC"
 
     max_results = int(jira_cfg.get("max_results") or 50)
-    max_results = max(1, min(200, max_results))
+    max_results = max(1, min(500, max_results))
+    page_size = min(100, max_results)
 
     issues_raw: List[Dict[str, Any]] = []
 
     if ver == "3":
-        # Jira Cloud new /search/jql endpoint with graceful fallback to /search
+        # Jira Cloud new /search/jql endpoint (paginated via nextPageToken) with fallback ONLY on 404/405/410
         fields = [
             "summary",
             "description",
@@ -428,34 +471,68 @@ def fetch_issues(jira_cfg: Dict[str, Any], jql_override: Optional[str] = None) -
         ]
         try:
             url = f"{base_url}/rest/api/3/search/jql"
+            next_token: Optional[str] = None
+            while len(issues_raw) < max_results:
+                req_body: Dict[str, Any] = {
+                    "jql": jql,
+                    "maxResults": min(page_size, max_results - len(issues_raw)),
+                    "fields": fields,
+                }
+                if next_token:
+                    req_body["nextPageToken"] = next_token
+                resp = _http_json(
+                    url,
+                    headers=headers,
+                    method="POST",
+                    body=req_body,
+                    verify_ssl=verify_ssl,
+                )
+                batch = resp.get("issues") or []
+                issues_raw.extend(batch)
+                next_token = resp.get("nextPageToken")
+                if not batch or not next_token or resp.get("isLast"):
+                    break
+        except JiraError as exc:
+            if exc.status_code not in (404, 405, 410):
+                raise
+            # Fallback for older Cloud instances using startAt pagination
+            issues_raw = []
+            start_at = 0
+            while len(issues_raw) < max_results:
+                qs = urllib.parse.urlencode({
+                    "jql": jql,
+                    "startAt": start_at,
+                    "maxResults": min(page_size, max_results - len(issues_raw)),
+                })
+                url = f"{base_url}/rest/api/3/search?{qs}"
+                resp = _http_json(url, headers=headers, method="GET", verify_ssl=verify_ssl)
+                batch = resp.get("issues") or []
+                issues_raw.extend(batch)
+                total = int(resp.get("total") or 0)
+                start_at += len(batch)
+                if not batch or (total and start_at >= total):
+                    break
+    else:
+        # Jira Server / Data Center API v2 with startAt pagination
+        url = f"{base_url}/rest/api/2/search"
+        start_at = 0
+        while len(issues_raw) < max_results:
             resp = _http_json(
                 url,
                 headers=headers,
                 method="POST",
-                body={"jql": jql, "maxResults": max_results, "fields": fields},
+                body={
+                    "jql": jql,
+                    "startAt": start_at,
+                    "maxResults": min(page_size, max_results - len(issues_raw)),
+                },
                 verify_ssl=verify_ssl,
             )
-            issues_raw = resp.get("issues") or []
-        except JiraError:
-            # Fallback for older Cloud instances
-            qs = urllib.parse.urlencode({"jql": jql, "maxResults": max_results})
-            url = f"{base_url}/rest/api/3/search?{qs}"
-            resp = _http_json(url, headers=headers, method="GET", verify_ssl=verify_ssl)
-            issues_raw = resp.get("issues") or []
-    else:
-        # Jira Server / Data Center API v2
-        url = f"{base_url}/rest/api/2/search"
-        resp = _http_json(
-            url,
-            headers=headers,
-            method="POST",
-            body={
-                "jql": jql,
-                "startAt": 0,
-                "maxResults": max_results,
-            },
-            verify_ssl=verify_ssl,
-        )
-        issues_raw = resp.get("issues") or []
+            batch = resp.get("issues") or []
+            issues_raw.extend(batch)
+            total = int(resp.get("total") or 0)
+            start_at += len(batch)
+            if not batch or (total and start_at >= total):
+                break
 
-    return [_parse_issue(issue, base_url) for issue in issues_raw if issue.get("key")]
+    return [_parse_issue(issue, base_url) for issue in issues_raw[:max_results] if issue.get("key")]

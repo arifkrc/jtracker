@@ -1,18 +1,26 @@
-# JiraNote — Lokal Jira & Markdown Çalışma Alanı
+# JiraNote — Lokal Jira, Zengin Notlar & Whiteboard Çalışma Alanı
 
-Jira kartlarınızı API üzerinden filtreli olarak çekip; her talep için kendi klasöründe **standart Markdown (`.md`)** notları, tarih-saat damgalı iş güncellemeleri, linkler ve kullanıcı tarafından isimlendirilen görseller tutmanızı sağlayan hafif, sıfır bağımlılıklı lokal web uygulaması.
+Jira kartlarınızı API üzerinden filtreli olarak çekip; her talep için kendi klasöründe **standart Markdown (`.md`)** notları, tarih-saat damgalı iş güncellemeleri, akıllı linkler ve kullanıcı tarafından isimlendirilen görseller tutmanızı sağlayan hafif, sıfır harici bağımlılıklı lokal web uygulaması.
 
 ## Özellikler
 
-- **Jira API Entegrasyonu (Şirket içi Server/Data Center v2 + Cloud v3):**
+- **Jira API Entegrasyonu (Server/Data Center v2 + Cloud v3):**
   - Bearer Personal Access Token (PAT), E-posta + API Token veya Kullanıcı Adı + Şifre desteği
-  - Özelleştirilebilir JQL filtresi ve hazır JQL şablonları
+  - Özelleştirilebilir JQL filtresi, hazır JQL şablonları ve sayfalamalı (pagination) çekme
   - Kurumsal self-signed sertifikalar için SSL doğrulama seçeneği
   - Senkronizasyon sırasında **notlarınız, iş güncellemeleriniz, linkleriniz, görselleriniz ve özel kart sıranız asla silinmez/ezilmez**.
-- **Jira Tarzı Kart Listesi & Dinamik Filtreleme:**
+- **Jira Tarzı Kart Listesi, Kayıtlı Filtreler & Durum Yönetimi:**
   - Gelen kart verisine göre dinamik oluşan Durum, Öncelik, Atanan, Sprint, Etiket, Kaynak ve canlı arama filtreleri
-  - Tek sütun veya genişletilebilir ızgara görünümü (orta ayırıcıyı sürükleyerek veya çift tıklayarak genişletin)
-  - Sürükle-bırak (ve ↑/↓) ile kendi iş sıranızı belirleme
+  - Sol menüde **Varsayılan**, **Favori (★)** ve **Kayıtlı Filtreler** (isteğe bağlı özel JQL ile)
+  - Tek sütun veya genişletilebilir ızgara görünümü; sürükle-bırak ve sıra seçici ile kendi iş sıranızı belirleme
+  - **Ayarlar → Durumlar** sekmesinden özelleştirilebilir durum listesi ve Jira renk kategorileri
+- **Zengin Metin Editörü (WYSIWYG) & Akıllı Görsel Yönetimi:**
+  - Başlıklar, listeler, yapılacak kutuları, yazı tipleri ve metin etrafına hizalanabilir görseller
+  - Sürükle-bırak, dosya seç veya `Cmd+V` / `Ctrl+V` ile ekran görüntüsü yapıştırma
+  - Her yüklemede **dosya adı mutlaka size sorulur** (rastgele isim konulmaz), çakışmada uyarır
+- **Genel Notlar & Serbest Whiteboard:**
+  - **Genel Notlar (`_notes/`):** Jira kartlarından bağımsız, otomatik İçindekiler (outline) destekli zengin metin notları
+  - **Whiteboard (`_boards/`):** Excalidraw esintili sonsuz çalışma alanı (şekiller, oklar, yapışkan notlar, serbest kalem, görsel ekleme, geri/ileri alma ve tam-içerik PNG dışa aktarma)
 - **Standart Markdown Saklama (Obsidian / VS Code uyumlu):**
   - Her talep kendi klasöründe saklanır:
     ```
@@ -21,11 +29,10 @@ Jira kartlarınızı API üzerinden filtreli olarak çekip; her talep için kend
         PAY-241.md      # YAML frontmatter + Talep İçeriği + Notlar + İş Güncellemeleri + Linkler + Görseller
         images/
           3ds-hata-ekrani.png
+      _notes/
+      _boards/
     ```
-  - İsterseniz **Ayarlar → Lokal Klasör & Markdown** sekmesinden mevcut Obsidian/iCloud klasörünüzü seçebilirsiniz.
-- **Akıllı Görsel Yönetimi:**
-  - Sürükle-bırak, dosya seç veya herhangi bir yerde ekran görüntüsünü `Cmd+V` / `Ctrl+V` ile yapıştırın
-  - Her yüklemede **dosya adı mutlaka size sorulur** (rastgele isim konulmaz), aynı isim varsa uyarır.
+  - İsterseniz **Ayarlar → Klasör & Markdown** sekmesinden mevcut Obsidian/iCloud klasörünüzü seçebilirsiniz.
 
 ## Başlatma
 
@@ -33,7 +40,15 @@ Harici paket (`npm` veya `pip`) kurulumu gerekmez; macOS'taki yerleşik Python 3
 
 ```bash
 ./start.sh
+# veya farklı portla:
+./start.sh --port 9000
 ```
 veya Finder üzerinden `Baslat.command` dosyasına çift tıklayabilirsiniz.
 
-Varsayılan adres: `http://127.0.0.1:8765` (farklı port için: `python3 server.py --port 9000 --open`).
+Varsayılan adres: `http://127.0.0.1:8765`
+
+## Testleri Çalıştırma
+
+```bash
+python3 -m unittest discover -s tests -v
+```
